@@ -5,8 +5,14 @@ use crate::chip_cfg::{
 };
 use crate::codegen::{generate_c_header, generate_rust_init};
 use crate::error::Result;
+use crate::flash::{plan_flash, FlashOptions};
 use crate::loader::load_snapshot;
-use crate::size::{diff_memory_reports, inspect_elf_memory, inspect_or_load_report, MemoryBudget};
+use crate::monitor::{
+    build_bench_evidence, list_serial_port_details, sample_serial_session, ResetStrategy,
+};
+use crate::size::{
+    diff_memory_reports, inspect_elf_memory, inspect_or_load_report, MemoryBudget, SymbolResolver,
+};
 use clap::ValueEnum;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -124,6 +130,48 @@ pub fn handle_request(req: &Value, mode: McpMode) -> Option<Value> {
                         },
                         "required": ["path"]
                     }
+                },
+                {
+                    "name": "device_list",
+                    "description": "List detected host USB/serial devices.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {}
+                    }
+                },
+                {
+                    "name": "flash_plan",
+                    "description": "Dry-run plan a safe probe-rs/espflash write or read-only SPI backup command without mutating hardware.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "mcu": { "type": "string" },
+                            "artifact": { "type": "string" },
+                            "port": { "type": "string" },
+                            "baud": { "type": "integer" },
+                            "offset": { "type": "string" },
+                            "backup_to": { "type": "string" }
+                        },
+                        "required": ["mcu", "artifact"]
+                    }
+                },
+                {
+                    "name": "monitor_sample",
+                    "description": "[hardware mode only] Sample serial output with optional safe reset, commands, ELF backtrace decoding, and structured bench evidence.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "port": { "type": "string" },
+                            "baud": { "type": "integer" },
+                            "mcu": { "type": "string" },
+                            "elf": { "type": "string" },
+                            "reset": { "type": "string" },
+                            "duration_ms": { "type": "integer" },
+                            "commands": { "type": "array", "items": { "type": "string" } },
+                            "until": { "type": "string" }
+                        },
+                        "required": ["port"]
+                    }
                 }
             ]
         })),
@@ -142,10 +190,7 @@ pub fn handle_request(req: &Value, mode: McpMode) -> Option<Value> {
     Some(response)
 }
 
-fn dispatch_tool_call(
-    params: Option<&Value>,
-    _mode: McpMode,
-) -> std::result::Result<Value, String> {
+fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Result<Value, String> {
     let params = params.ok_or_else(|| "missing params".to_string())?;
     let name = params
         .get("name")
@@ -276,6 +321,84 @@ fn dispatch_tool_call(
             });
             serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
         }
+        "device_list" => {
+            let devices = list_serial_port_details();
+            serde_json::to_string_pretty(&devices).map_err(|e| e.to_string())?
+        }
+        "flash_plan" => {
+            let mcu = args
+                .get("mcu")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing `mcu`".to_string())?;
+            let artifact = args
+                .get("artifact")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing `artifact`".to_string())?;
+            let opts = FlashOptions {
+                port: args.get("port").and_then(Value::as_str).map(str::to_string),
+                baud: args
+                    .get("baud")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok()),
+                offset: args
+                    .get("offset")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                backup_to: args
+                    .get("backup_to")
+                    .and_then(Value::as_str)
+                    .map(std::path::PathBuf::from),
+            };
+            let plan = plan_flash(mcu, Path::new(artifact), &opts).map_err(|e| e.to_string())?;
+            serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?
+        }
+        "monitor_sample" => {
+            if mode != McpMode::Hardware {
+                return Err(format!(
+                    "permission denied: `monitor_sample` requires `--mode hardware` (current mode: `{}`)",
+                    mode.as_str()
+                ));
+            }
+            let port = args
+                .get("port")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing `port`".to_string())?;
+            let baud = args
+                .get("baud")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(115_200);
+            let mcu = args.get("mcu").and_then(Value::as_str).map(str::to_string);
+            let reset = match args.get("reset").and_then(Value::as_str) {
+                Some(r) => Some(ResetStrategy::parse(r).map_err(|e| e.to_string())?),
+                None => None,
+            };
+            let duration_ms = args
+                .get("duration_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(1500);
+            let commands: Vec<String> = args
+                .get("commands")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let until = args.get("until").and_then(Value::as_str);
+            let resolver = args
+                .get("elf")
+                .and_then(Value::as_str)
+                .and_then(|p| SymbolResolver::from_elf(Path::new(p)).ok());
+
+            let (lines, matched) =
+                sample_serial_session(port, baud, reset, duration_ms, &commands, until)
+                    .map_err(|e| e.to_string())?;
+            let evidence =
+                build_bench_evidence(port, baud, mcu, reset, lines, matched, resolver.as_ref());
+            serde_json::to_string_pretty(&evidence).map_err(|e| e.to_string())?
+        }
         other => return Err(format!("unknown tool: {other}")),
     };
 
@@ -330,11 +453,14 @@ mod tests {
         )
         .expect("response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 9);
         assert!(tools.iter().any(|t| t["name"] == "eda_check"));
         assert!(tools.iter().any(|t| t["name"] == "eda_diff"));
         assert!(tools.iter().any(|t| t["name"] == "eda_chip_info"));
         assert!(tools.iter().any(|t| t["name"] == "elf_size"));
+        assert!(tools.iter().any(|t| t["name"] == "device_list"));
+        assert!(tools.iter().any(|t| t["name"] == "flash_plan"));
+        assert!(tools.iter().any(|t| t["name"] == "monitor_sample"));
 
         let chip_resp = handle_request(
             &json!({
@@ -382,5 +508,26 @@ mod tests {
             .as_str()
             .expect("error msg")
             .contains("guardrail blocked codegen"));
+    }
+
+    #[test]
+    fn monitor_sample_is_blocked_in_read_only_mode() {
+        let resp = handle_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "monitor_sample",
+                    "arguments": { "port": "/dev/ttyACM0" }
+                }
+            }),
+            McpMode::ReadOnly,
+        )
+        .expect("response");
+        assert!(resp["error"]["message"]
+            .as_str()
+            .expect("error msg")
+            .contains("requires `--mode hardware`"));
     }
 }

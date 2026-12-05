@@ -7,11 +7,17 @@ use ravomio::chip_cfg::{
 };
 use ravomio::codegen::{generate_c_header, generate_rust_init};
 use ravomio::error::Result;
+use ravomio::flash::{plan_flash, FlashOptions};
 use ravomio::loader::load_snapshot;
 use ravomio::mcp::{self, McpMode};
 use ravomio::model::Severity;
+use ravomio::monitor::{
+    annotate_lines_with_symbols, build_bench_evidence, list_serial_port_details,
+    sample_serial_session, ResetStrategy,
+};
 use ravomio::size::{
-    diff_memory_reports, inspect_elf_memory, inspect_or_load_report, save_report_json, MemoryBudget,
+    diff_memory_reports, inspect_elf_memory, inspect_or_load_report, save_report_json,
+    MemoryBudget, SymbolResolver,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -104,11 +110,84 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Discover connected host USB/serial devices.
+    Device {
+        #[command(subcommand)]
+        action: DeviceAction,
+    },
+    /// Plan or execute MCU flashing / read-only SPI backup (`probe-rs` / `espflash`).
+    Flash {
+        /// Firmware ELF or BIN path (ignored when `--backup` is set).
+        artifact: PathBuf,
+        /// Target MCU part name (e.g. `STM32F103C8T6`, `ESP32-S3`).
+        #[arg(long)]
+        mcu: String,
+        /// Serial port override for ESP32 flashing/backup.
+        #[arg(long)]
+        port: Option<String>,
+        /// Serial baud rate override.
+        #[arg(long)]
+        baud: Option<u32>,
+        /// Non-destructive app partition offset (e.g. `0x10000` for ESP32).
+        #[arg(long)]
+        offset: Option<String>,
+        /// Read-only SPI flash backup destination path (`espflash read-flash`).
+        #[arg(long)]
+        backup: Option<PathBuf>,
+        /// Preview the planned flash command without executing it.
+        #[arg(long)]
+        dry_run: bool,
+        /// Output structured JSON plan.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Capture serial output with optional safe reset, ELF backtrace decoding, and `evidence.json` export.
+    Monitor {
+        /// Serial port device path (e.g. `/dev/ttyACM0`).
+        #[arg(long)]
+        port: String,
+        /// Serial baud rate.
+        #[arg(long, default_value_t = 115_200)]
+        baud: u32,
+        /// Optional MCU name recorded in bench evidence.
+        #[arg(long)]
+        mcu: Option<String>,
+        /// Optional firmware ELF for live crash backtrace symbol decoding.
+        #[arg(long)]
+        elf: Option<PathBuf>,
+        /// Optional hardware reset strategy (`esp-usb-jtag` or `esptool-classic`).
+        #[arg(long)]
+        reset: Option<String>,
+        /// Capture window duration in milliseconds.
+        #[arg(long, default_value_t = 1500)]
+        duration_ms: u64,
+        /// Optional commands sent after boot capture (repeatable).
+        #[arg(long)]
+        cmd: Vec<String>,
+        /// Stop early once a line contains this pattern.
+        #[arg(long)]
+        until: Option<String>,
+        /// Save structured bench evidence (`evidence.json`) for `ravomio eco`.
+        #[arg(long)]
+        save_evidence: Option<PathBuf>,
+        /// Output structured JSON evidence.
+        #[arg(long)]
+        json: bool,
+    },
     /// Start the stdio JSON-RPC 2.0 MCP server for AI Coding Agents.
     Mcp {
         /// Permission tier (`read-only` by default).
         #[arg(long, value_enum, default_value_t = McpMode::ReadOnly)]
         mode: McpMode,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DeviceAction {
+    /// List detected USB/serial devices.
+    List {
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -347,6 +426,113 @@ fn run(cli: Cli) -> Result<bool> {
                 }
             }
             Ok(budget_res.is_ok())
+        }
+        Command::Device { action } => match action {
+            DeviceAction::List { json } => {
+                let devices = list_serial_port_details();
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&devices)?);
+                } else if devices.is_empty() {
+                    println!("No USB/serial devices detected.");
+                } else {
+                    println!("Detected serial devices ({}):", devices.len());
+                    for d in &devices {
+                        println!("  {:<24} {}", d.path, d.description);
+                    }
+                }
+                Ok(true)
+            }
+        },
+        Command::Flash {
+            artifact,
+            mcu,
+            port,
+            baud,
+            offset,
+            backup,
+            dry_run,
+            json,
+        } => {
+            let opts = FlashOptions {
+                port,
+                baud,
+                offset,
+                backup_to: backup,
+            };
+            let plan = plan_flash(&mcu, &artifact, &opts)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&plan)?);
+            } else {
+                println!("Tool: {} | Target: {}", plan.tool, plan.target);
+                println!("Command: {}", plan.display_command());
+                println!("Note: {}", plan.note);
+            }
+            if !dry_run {
+                plan.execute()?;
+            }
+            Ok(true)
+        }
+        Command::Monitor {
+            port,
+            baud,
+            mcu,
+            elf,
+            reset,
+            duration_ms,
+            cmd,
+            until,
+            save_evidence,
+            json,
+        } => {
+            let reset_strategy = match reset.as_deref() {
+                Some(r) => Some(ResetStrategy::parse(r)?),
+                None => None,
+            };
+            let resolver = match elf.as_deref() {
+                Some(p) => Some(SymbolResolver::from_elf(p)?),
+                None => None,
+            };
+            let (lines, matched) = sample_serial_session(
+                &port,
+                baud,
+                reset_strategy,
+                duration_ms,
+                &cmd,
+                until.as_deref(),
+            )?;
+            let evidence = build_bench_evidence(
+                &port,
+                baud,
+                mcu,
+                reset_strategy,
+                lines.clone(),
+                matched,
+                resolver.as_ref(),
+            );
+            if let Some(ev_path) = save_evidence {
+                if let Some(parent) = ev_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&ev_path, serde_json::to_string_pretty(&evidence)?)?;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&evidence)?);
+            } else {
+                let rendered = match &resolver {
+                    Some(r) => annotate_lines_with_symbols(&lines, r),
+                    None => lines,
+                };
+                for line in rendered {
+                    println!("{line}");
+                }
+                if !evidence.symptoms.is_empty() {
+                    eprintln!("Detected {} bench symptom(s):", evidence.symptoms.len());
+                    for s in &evidence.symptoms {
+                        eprintln!("  [{}] {}", s.code, s.summary);
+                    }
+                }
+            }
+            Ok(true)
         }
         Command::Mcp { mode } => {
             mcp::run_stdio_server(mode)?;

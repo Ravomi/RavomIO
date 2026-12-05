@@ -16,6 +16,14 @@ pub enum AppError {
     ChipPack(String),
     #[error("memory budget exceeded: {0}")]
     MemoryBudgetExceeded(String),
+    #[error("serial port error on '{0}': {1}")]
+    SerialPort(String, String),
+    #[error("unsupported reset strategy '{0}': expected `esp-usb-jtag` or `esptool-classic`")]
+    UnsupportedResetStrategy(String),
+    #[error("flash planning error: {0}")]
+    FlashPlan(String),
+    #[error("command execution failed: {0}")]
+    CommandFailed(String),
 }
 
 /// Convenience result alias used across RavomIO.
