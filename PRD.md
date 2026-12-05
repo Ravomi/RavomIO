@@ -8,14 +8,34 @@
 
 ---
 
-## 1. 产品定位与核心闭环
+## 1. 赛事逻辑对齐与精准定位
 
-**RavomIO** 是面向 **嘉立创 EDA（`.eprj3` + 嘉立创 EDA CLI）** 的软硬协同开发与硬件迭代工具链（CLI + MCP + Agent Skill）。它补齐了硬件开发中最割裂的三个断点：**画板到写固件**、**实板调试到原理图/Layout 改版**、以及**开发板定版到 AI 生态交付**。
+### 为什么选「工具生态赛道」而不是再做一个画板 Agent？
 
-### 完整自我迭代闭环
+嘉立创本次热身赛以 **`lceda-pro` CLI** 和面向 Git/AI 的 **`.eprj3` 文件夹工程格式** 为起点，划分了两条互补赛道：
+- **AI Agent 赛道**：偏重“让大模型动手画板/改版/布局”（例如社区已有的 `easyeda-agent` 负责 EDA 内部建库、画原理图、PCB 与 DRC）。
+- **工具生态赛道**：偏重**硬核确定性求解器、核心基建、事务级 MCP/SDK 与 CI 自动化**——不强制绑定单一模型，评委核心看**精确度、工程边界、防幻觉护栏与行业复用价值**。
+
+**RavomIO 的生态卡位极其清晰——不做重复的“画图的手”，而做嘉立创 EDA 生态里「懂芯片的眼 + 实板验证的尺」**：
+
+| 生态环节 | 负责方 | 核心职责 |
+| :--- | :--- | :--- |
+| **EDA 内部画图与改板** | 嘉立创 EDA（`lceda-pro` CLI） / `easyeda-agent` | 原理图绘制、器件布局、PCB 布线、ERC/DRC 与物理修改执行 |
+| **软硬确定性验证与交付底座（本项）** | **RavomIO（CLI + 求解器 + MCP + Skill）** | 消费 `.eprj3` 文件夹工程与 `lceda-pro` CLI 导出网表 → 确定性 MCU AF 复用/时钟树/拓扑/Strapping 静态求解 → 改版 `diff` 与候选脚推荐 → 带预检护栏的 C/Rust BSP 生成 → 零依赖 ELF 体积门禁 → 实板证据 `evidence.json` 反哺 `eco` 工单 → `pack` 交付 AI-Ready 开发板包 |
+| **下游固件构建与实板执行** | PlatformIO（C/C++）/ Cargo（Rust）/ `probe-rs` / `espflash` | 零侵入承接编译与烧录，不重造历史构建器 |
+
+### 逐条对齐官方评审红线与交付硬指标
+- **合规全新仓库**：独立新建 `Ravomi/Ravomio`（最终提交前转公开），保留自 2026-12-05 起真实连续的 Commit 记录，绝非赛前成品换壳。
+- **实质接入 `.eprj3` 与 `lceda-pro` CLI**：直接解析 `.eprj3` 文件夹结构及 `lceda-pro` CLI 导出数据（同时兼容 `easyeda-agent` 导出网表），无预设假结果。
+- **确定性求解 + 事务级护栏**：所有引脚/时钟检查均带 `RuleProvenance` 证据溯源，`gen` 与 `eda_codegen` 默认先过静态门禁并支持 `--dry-run`，MCP 严格区分 `read-only` / `build` / `hardware` 权限。
+- **开源复现规范**：中文 `README.md` + 目标验收表 + 至少 **3 个真实可运行 `.eprj3` 测试案例** + 完整保留 `#嘉立创EDA CLI API AI硬件开发工具生态热身赛` 话题。
+
+---
+
+## 2. 产品闭环：从 Rev A 到 AI-Ready 开发板交付
 
 ```text
-Rev A 原理图 (.eprj3)
+Rev A 原理图 (.eprj3 文件夹 / lceda-pro CLI)
   ↓  ravomio inspect → check (AF复用/拓扑/Strapping/时钟树) → gen --dry-run → gen
 固件构建与体检 (PlatformIO C/C++ 或 Cargo Rust → ravomio size 符号级预算门禁)
   ↓  实板烧录与调试采集 (monitor / Backtrace / 外设自检 → 结构化 evidence.json)
@@ -29,7 +49,7 @@ ravomio pack → 一键输出「AI-Ready 开发板交付包」
 
 ---
 
-## 2. 三大核心价值场景
+## 3. 三大核心价值场景
 
 ### 场景 A · 打板前 MCU 静态检查与固件直出
 - **痛点**：EDA 的 ERC 只检查电气连通性，查不出 MCU 外设复用冲突、固定引脚误用、ESP32-S3 Strapping 引脚被拉偏、外围器件接错外设或时钟树超频；硬件一挪脚，固件漏改就得排查半天。
@@ -52,7 +72,7 @@ ravomio pack → 一键输出「AI-Ready 开发板交付包」
 
 ---
 
-## 3. 功能清单与当前实现对齐
+## 4. 功能清单与当前实现对齐
 
 > 严格对齐仓库真实代码状态，未实现项明确标为规划中。
 
@@ -71,7 +91,7 @@ ravomio pack → 一键输出「AI-Ready 开发板交付包」
 
 ---
 
-## 4. 工程护栏与设计原则
+## 5. 工程护栏与设计原则
 
 1. **先离线预检，再执行，执行后回读**：所有写入或生成操作默认先过静态检查与 `--dry-run` 预览；硬件改版必须经过 ECO 工单与人工确认。
 2. **全程证据溯源（Provenance）**：芯片封装区分 `Exact Pack` / `Builtin Exact` / `Family Profile`，检查规则区分 `schematic_netlist` / `exact_pin_matrix` / `family_datasheet_limit` / `peer_topology_inferred`，不向开发者或 AI 隐瞒推断假设。
@@ -80,7 +100,7 @@ ravomio pack → 一键输出「AI-Ready 开发板交付包」
 
 ---
 
-## 5. 赛事验收案例（至少 3 个可运行真实工程）
+## 6. 赛事验收案例（至少 3 个可运行真实工程）
 
 | 案例 | 硬件载体（`.eprj3`） | 核心验收闭环 |
 | :--- | :--- | :--- |
