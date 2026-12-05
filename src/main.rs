@@ -10,6 +10,9 @@ use ravomio::error::Result;
 use ravomio::loader::load_snapshot;
 use ravomio::mcp;
 use ravomio::model::Severity;
+use ravomio::size::{
+    diff_memory_reports, inspect_elf_memory, inspect_or_load_report, save_report_json, MemoryBudget,
+};
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -56,6 +59,44 @@ enum Command {
     Chip {
         #[command(subcommand)]
         action: ChipAction,
+    },
+    /// Analyze ELF firmware Flash/RAM footprint, PT_LOAD segments, symbols, diffs, and budgets.
+    Size {
+        /// Path to the firmware ELF binary.
+        elf: PathBuf,
+        /// Number of largest sections to display.
+        #[arg(long, default_value_t = 10)]
+        top: usize,
+        /// Display the top N largest `.symtab` symbols (with Rust demangling).
+        #[arg(long, default_value_t = 0)]
+        symbols: usize,
+        /// Display `PT_LOAD` program header segments and LMA/VMA mapping.
+        #[arg(long)]
+        segments: bool,
+        /// Compare against a baseline ELF binary or saved JSON report.
+        #[arg(long)]
+        diff: Option<PathBuf>,
+        /// Number of largest symbol size deltas to display when `--diff` is set.
+        #[arg(long, default_value_t = 10)]
+        diff_symbols: usize,
+        /// Save the current ELF memory report as a JSON baseline snapshot.
+        #[arg(long)]
+        save_baseline: Option<PathBuf>,
+        /// Fail with exit code 1 if Flash usage exceeds this limit (bytes).
+        #[arg(long)]
+        max_flash: Option<u64>,
+        /// Fail with exit code 1 if static RAM usage exceeds this limit (bytes).
+        #[arg(long)]
+        max_ram: Option<u64>,
+        /// Fail with exit code 1 if `.stack` reservation is below this limit (bytes).
+        #[arg(long)]
+        min_stack: Option<u64>,
+        /// Fail with exit code 1 if any single symbol exceeds this limit (bytes).
+        #[arg(long)]
+        max_symbol: Option<u64>,
+        /// Output structured JSON report.
+        #[arg(long)]
+        json: bool,
     },
     /// Start the stdio JSON-RPC 2.0 MCP server for AI Coding Agents.
     Mcp,
@@ -191,6 +232,79 @@ fn run(cli: Cli) -> Result<bool> {
             Ok(true)
         }
         Command::Chip { action } => run_chip_action(action),
+        Command::Size {
+            elf,
+            top,
+            symbols,
+            segments,
+            diff,
+            diff_symbols,
+            save_baseline,
+            max_flash,
+            max_ram,
+            min_stack,
+            max_symbol,
+            json,
+        } => {
+            let report = inspect_elf_memory(&elf)?;
+            let budget = MemoryBudget {
+                max_flash_bytes: max_flash,
+                max_ram_bytes: max_ram,
+                min_stack_bytes: min_stack,
+                max_symbol_bytes: max_symbol,
+            };
+            let budget_opt = budget.has_any().then_some(&budget);
+            let budget_res = budget.validate(&report);
+
+            let diff_report = if let Some(base_path) = &diff {
+                let before = inspect_or_load_report(base_path)?;
+                Some(diff_memory_reports(&before, &report))
+            } else {
+                None
+            };
+
+            if let Some(save_path) = &save_baseline {
+                save_report_json(save_path, &report)?;
+            }
+
+            if json {
+                let out = serde_json::json!({
+                    "elf": elf,
+                    "report": report,
+                    "diff": diff_report,
+                    "budget_passed": budget_res.is_ok(),
+                    "budget_error": budget_res.as_ref().err().map(ToString::to_string),
+                });
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            } else {
+                println!("{}", report.format_detailed(None, None, budget_opt, top));
+                if segments {
+                    let seg_tbl = report.format_segments_table();
+                    if !seg_tbl.is_empty() {
+                        println!("\n{seg_tbl}");
+                    }
+                }
+                if symbols > 0 {
+                    let sym_tbl = report.format_symbols_table(symbols);
+                    if !sym_tbl.is_empty() {
+                        println!("\n{sym_tbl}");
+                    }
+                }
+                if let Some(d) = &diff_report {
+                    println!("\n{}", d.format_detailed(top));
+                    if diff_symbols > 0 {
+                        let sd = d.format_symbol_deltas(diff_symbols);
+                        if !sd.is_empty() {
+                            println!("\n{sd}");
+                        }
+                    }
+                }
+                if let Err(err) = &budget_res {
+                    eprintln!("Budget check FAILED: {err}");
+                }
+            }
+            Ok(budget_res.is_ok())
+        }
         Command::Mcp => {
             mcp::run_stdio_server()?;
             Ok(true)

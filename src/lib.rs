@@ -5,3 +5,4 @@ pub mod error;
 pub mod loader;
 pub mod mcp;
 pub mod model;
+pub mod size;

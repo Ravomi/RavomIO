@@ -14,6 +14,8 @@ pub enum AppError {
     InvalidSnapshot(String),
     #[error("chip pack error: {0}")]
     ChipPack(String),
+    #[error("memory budget exceeded: {0}")]
+    MemoryBudgetExceeded(String),
 }
 
 /// Convenience result alias used across RavomIO.

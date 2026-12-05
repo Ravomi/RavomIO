@@ -6,6 +6,7 @@ use crate::chip_cfg::{
 use crate::codegen::{generate_c_header, generate_rust_init};
 use crate::error::Result;
 use crate::loader::load_snapshot;
+use crate::size::{diff_memory_reports, inspect_elf_memory, inspect_or_load_report, MemoryBudget};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -78,6 +79,23 @@ pub fn handle_request(req: &Value) -> Option<Value> {
                             "target_mhz": { "type": "integer" }
                         },
                         "required": ["mcu"]
+                    }
+                },
+                {
+                    "name": "elf_size",
+                    "description": "Analyze firmware ELF Flash/RAM/Stack footprint, top symbols, PT_LOAD segments, optional baseline diff, and memory budget gates.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string" },
+                            "diff_against": { "type": "string" },
+                            "symbols": { "type": "integer" },
+                            "max_flash_bytes": { "type": "integer" },
+                            "max_ram_bytes": { "type": "integer" },
+                            "min_stack_bytes": { "type": "integer" },
+                            "max_symbol_bytes": { "type": "integer" }
+                        },
+                        "required": ["path"]
                     }
                 }
             ]
@@ -179,6 +197,45 @@ fn dispatch_tool_call(params: Option<&Value>) -> std::result::Result<Value, Stri
             });
             serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?
         }
+        "elf_size" => {
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing `path`".to_string())?;
+            let report = inspect_elf_memory(Path::new(path)).map_err(|e| e.to_string())?;
+            let budget = MemoryBudget {
+                max_flash_bytes: args.get("max_flash_bytes").and_then(Value::as_u64),
+                max_ram_bytes: args.get("max_ram_bytes").and_then(Value::as_u64),
+                min_stack_bytes: args.get("min_stack_bytes").and_then(Value::as_u64),
+                max_symbol_bytes: args.get("max_symbol_bytes").and_then(Value::as_u64),
+            };
+            let budget_res = budget.validate(&report);
+            let diff = if let Some(base) = args.get("diff_against").and_then(Value::as_str) {
+                let before = inspect_or_load_report(Path::new(base)).map_err(|e| e.to_string())?;
+                Some(diff_memory_reports(&before, &report))
+            } else {
+                None
+            };
+            let sym_limit = args
+                .get("symbols")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(10);
+            let top_symbols: Vec<_> = report.top_symbols(sym_limit).to_vec();
+            let out = json!({
+                "summary": report.summary_line(),
+                "flash_bytes": report.flash_bytes,
+                "ram_bytes": report.total_ram_bytes(),
+                "stack_bytes": report.stack_bytes,
+                "sections": report.sections,
+                "segments": report.segments,
+                "top_symbols": top_symbols,
+                "diff": diff,
+                "budget_passed": budget_res.is_ok(),
+                "budget_error": budget_res.err().map(|e| e.to_string()),
+            });
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        }
         other => return Err(format!("unknown tool: {other}")),
     };
 
@@ -222,7 +279,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lists_all_five_eda_mcp_tools_and_queries_chip_info() {
+    fn lists_all_six_mcp_tools_and_queries_chip_info() {
         let resp = handle_request(&json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -230,10 +287,11 @@ mod tests {
         }))
         .expect("response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 6);
         assert!(tools.iter().any(|t| t["name"] == "eda_check"));
         assert!(tools.iter().any(|t| t["name"] == "eda_diff"));
         assert!(tools.iter().any(|t| t["name"] == "eda_chip_info"));
+        assert!(tools.iter().any(|t| t["name"] == "elf_size"));
 
         let chip_resp = handle_request(&json!({
             "jsonrpc": "2.0",

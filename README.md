@@ -26,7 +26,8 @@
 | **Core-2** | 打板前引脚冲突、AF 复用与时钟树静态检查（`ravomio check` / `ravomio chip`） | 拦住引脚重复占用、未知/固定引脚误用、AF 不兼容（并推荐候选引脚）、时钟树超频与缺失 SWD，附带数据来源溯源（`Builtin Exact` / `Exact Pack` / `Family Profile`） | ✅ Stage 1 已落地（内置 13 款多厂商精确封装、5 类时钟树求解、Embassy `stm32-data` JSON 零依赖导入与 Chip Pack 加载） |
 | **Core-3** | 两版工程改版 Diff（`ravomio diff`） | 对比新旧版本，输出新增/删除/换脚的外设变更列表（支持 `--json`） | ✅ Day-1 已落地 |
 | **Core-4** | 板级初始化代码生成（`ravomio gen`） | 自动生成 C 引脚宏头文件（`board_pins.h`）与 Rust 初始化骨架（`board_init.rs`），支持衔接 PlatformIO / Cargo | ✅ Day-1 已落地 |
-| **Core-5** | 标准 stdio MCP Server（`ravomio mcp`） | 暴露 `eda_inspect` / `eda_check` / `eda_diff` / `eda_codegen` / `eda_chip_info`，兼容 DeepSeek / Qwen / Claude / OpenAI / Gemini 等支持 MCP 的客户端 | ✅ Stage 1 已落地（含芯片封装/候选引脚/时钟树查询） |
+| **Core-5** | 标准 stdio MCP Server（`ravomio mcp`） | 暴露 `eda_inspect` / `eda_check` / `eda_diff` / `eda_codegen` / `eda_chip_info` / `elf_size`，兼容 DeepSeek / Qwen / Claude / OpenAI / Gemini 等支持 MCP 的客户端 | ✅ Stage 2 已落地（含芯片封装/时钟树查询与 ELF 体积/符号/预算分析） |
+| **Core-6** | 零依赖 ELF 固件内存与符号分析（`ravomio size`） | 解析 ELF32/ELF64 Flash/RAM/Stack、`PT_LOAD` 段、`.symtab`（含 Rust demangling）、基线 Diff 及预算门禁（超限返回非零退出码） | ✅ Stage 2 已落地（零外部依赖，已实测通过） |
 | **Case-1** | **案例 1：STM32F103C8T6 最小系统 + 外设扩展板（`.eprj3`）** | 故意制造外设抢复用脚并拦截 → 修复后生成代码 → 编译、ELF 检查、仿真及 ST-LINK 实板验证 | 🚧 待接入真实 `.eprj3` 工程与实板验证（当前提供 Day-1 冲突样例 `examples/case1-stm32f103-conflict/snapshot.json`） |
 | **Case-2** | **案例 2：立创·实战派 ESP32-S3 核心板（`.eprj3`）** | 模拟同板挪脚改版 → `ravomio diff` 标出变更 → AI 调 MCP 同步更新固件 → USB-JTAG 实板串口验证 | ⏳ 计划中 |
 | **Case-3** | **案例 3：跨主控/跨封装换型（STM32 → GD32 / STM32C532 `.eprj3`）** | 换主控后重算时钟树与引脚复用，输出无冲突替代引脚与固件迁移补丁并通过交叉编译验证 | ⏳ 计划中 |
@@ -61,7 +62,10 @@ cargo run -- diff examples/case1-stm32f103-conflict/snapshot.json examples/case1
 cargo run -- chip list
 cargo run -- chip inspect STM32F103C8T6 --signal USART1_TX --target-mhz 72
 
-# 6. 启动 stdio MCP Server（供 AI Coding Agent 调用）
+# 6. 分析固件 ELF 内存占用、最大符号、PT_LOAD 段与预算门禁
+cargo run -- size ./target/debug/ravomio --top 10 --symbols 10 --segments
+
+# 7. 启动 stdio MCP Server（供 AI Coding Agent 调用）
 cargo run -- mcp
 ```
 
