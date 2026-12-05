@@ -1,0 +1,37 @@
+{
+  "project": "motor-node",
+  "revision": "rev-gd32",
+  "mcu": {
+    "designator": "U1",
+    "part": "GD32F103C8T6",
+    "package": "LQFP-48",
+    "family": "gd32f1",
+    "target_sysclk_mhz": 108
+  },
+  "connections": [
+    {
+      "pin": "PA9",
+      "net": "DEBUG_TX",
+      "signal": "USART1_TX",
+      "peer": "U2:CH340C"
+    },
+    {
+      "pin": "PA10",
+      "net": "DEBUG_RX",
+      "signal": "USART1_RX",
+      "peer": "U2:CH340C"
+    },
+    {
+      "pin": "PA13",
+      "net": "SWDIO",
+      "signal": "SWDIO",
+      "peer": "J1:SWD"
+    },
+    {
+      "pin": "PA14",
+      "net": "SWCLK",
+      "signal": "SWCLK",
+      "peer": "J1:SWD"
+    }
+  ]
+}

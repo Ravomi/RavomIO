@@ -86,7 +86,15 @@ fn signal_matches_inferred_class(signal: &str, expected: &str) -> bool {
                 || upper.contains("OSC")
                 || upper.contains("XTAL")
         }
-        "DEBUG" => upper.contains("SWD") || upper.contains("JTAG") || upper.contains("NRST"),
+        "DEBUG" => {
+            upper.contains("SWD")
+                || upper.contains("SWCLK")
+                || upper.contains("SWO")
+                || upper.contains("JTAG")
+                || upper.contains("JTMS")
+                || upper.contains("JTCK")
+                || upper.contains("NRST")
+        }
         _ => true,
     }
 }

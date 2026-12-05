@@ -4,33 +4,29 @@
 
 `#嘉立创EDA CLI API AI硬件开发工具生态热身赛`
 
-**RavomIO** 是专门面向 **嘉立创 EDA（`.eprj3` + 嘉立创 EDA CLI）** 设计的轻量软硬衔接 CLI 与 MCP 工具：读取原理图网表与器件连接，在打板前静态检查 MCU 引脚复用、缺失关键调试/晶振引脚与时钟树冲突，支持两版原理图挪脚 Diff，自动生成 C/Rust 板级引脚初始化代码，并通过标准 MCP 协议让 AI 照着真实原理图写驱动。
+**RavomIO** 是专门面向 **嘉立创 EDA（`.eprj3` + `lceda-pro` CLI）** 设计的确定性软硬衔接工具链（CLI + MCP + Agent Skill）：从原理图网表出发，在打板前完成 MCU 引脚复用、外围拓扑、Strapping 引脚与时钟树静态校验；支持两版硬件改版 Diff、带预检护栏的 C/Rust 代码生成、零依赖 ELF 符号级体积门禁、单句柄串口监控与 Backtrace 反解；并进一步打通 **「实板证据 `evidence.json` → `ravomio eco` 改版工单 → `ravomio pack` 一键交付 AI-Ready 开发板包（AI 专用手册 + 同步 C/Rust BSP 库）」** 的完整闭环。
 
----
-
-## 为什么做这个工具
-
-1. **硬件改版与固件脱节**：在嘉立创 EDA 连好 UART / SPI / I2C / CAN / PWM / 晶振 / SWD 后，软件还得人工盯着原理图抄引脚；硬件改版换两个脚，代码漏改一个就得查半天。
-2. **EDA ERC 查不出 MCU 软件复用与时钟问题**：ERC 只检查电路连通性，查不出 STM32 / ESP32 / GD32 的外设复用冲突、引脚重复占用或总线时钟超频，往往回板贴片上电后才暴露。
-3. **AI 写驱动缺少真实原理图上下文**：开发者让 AI 写嵌入式初始化代码时，AI 看不到 `.eprj3` 里的真实接线，容易瞎猜引脚。
+详见 [产品需求文档 PRD.md](./PRD.md) 与 [Agent Skill](./.agents/skills/ravomio/SKILL.md)。
 
 ---
 
 ## 目标验收表
 
-> 严格区分**当前已实现**与**开发计划中**，随真实 commit 持续更新。
+> 严格区分**当前已实现**与**待接真机 / 官方 `.eprj3` 规范项**，随真实 commit 持续更新。
 
 | 编号 | 目标能力 / 测试案例 | 预期结果 | 当前状态 |
 | :--- | :--- | :--- | :--- |
-| **Core-1** | 硬件网表与引脚快照模型（`ravomio inspect`） | 解析器件引脚、网络映射与外设角色，输出结构化终端报告与 JSON | ✅ Day-1 已落地（JSON 快照解析；待接入官方 `.eprj3` 规范与嘉立创 EDA CLI） |
-| **Core-2** | 打板前引脚冲突、AF 复用与时钟树静态检查（`ravomio check` / `ravomio chip`） | 拦住引脚重复占用、未知/固定引脚误用、AF 不兼容（并推荐候选引脚）、时钟树超频与缺失 SWD，附带数据来源溯源（`Builtin Exact` / `Exact Pack` / `Family Profile`） | ✅ Stage 1 已落地（内置 13 款多厂商精确封装、5 类时钟树求解、Embassy `stm32-data` JSON 零依赖导入与 Chip Pack 加载） |
-| **Core-3** | 两版工程改版 Diff（`ravomio diff`） | 对比新旧版本，输出新增/删除/换脚的外设变更列表（支持 `--json`） | ✅ Day-1 已落地 |
-| **Core-4** | 板级初始化代码生成（`ravomio gen`） | 自动生成 C 引脚宏头文件（`board_pins.h`）与 Rust 初始化骨架（`board_init.rs`），支持衔接 PlatformIO / Cargo | ✅ Day-1 已落地 |
-| **Core-5** | 标准 stdio MCP Server（`ravomio mcp`） | 暴露 `eda_inspect` / `eda_check` / `eda_diff` / `eda_codegen` / `eda_chip_info` / `elf_size`，兼容 DeepSeek / Qwen / Claude / OpenAI / Gemini 等支持 MCP 的客户端 | ✅ Stage 2 已落地（含芯片封装/时钟树查询与 ELF 体积/符号/预算分析） |
-| **Core-6** | 零依赖 ELF 固件内存与符号分析（`ravomio size`） | 解析 ELF32/ELF64 Flash/RAM/Stack、`PT_LOAD` 段、`.symtab`（含 Rust demangling）、基线 Diff 及预算门禁（超限返回非零退出码） | ✅ Stage 2 已落地（零外部依赖，已实测通过） |
-| **Case-1** | **案例 1：STM32F103C8T6 最小系统 + 外设扩展板（`.eprj3`）** | 故意制造外设抢复用脚并拦截 → 修复后生成代码 → 编译、ELF 检查、仿真及 ST-LINK 实板验证 | 🚧 待接入真实 `.eprj3` 工程与实板验证（当前提供 Day-1 冲突样例 `examples/case1-stm32f103-conflict/snapshot.json`） |
-| **Case-2** | **案例 2：立创·实战派 ESP32-S3 核心板（`.eprj3`）** | 模拟同板挪脚改版 → `ravomio diff` 标出变更 → AI 调 MCP 同步更新固件 → USB-JTAG 实板串口验证 | ⏳ 计划中 |
-| **Case-3** | **案例 3：跨主控/跨封装换型（STM32 → GD32 / STM32C532 `.eprj3`）** | 换主控后重算时钟树与引脚复用，输出无冲突替代引脚与固件迁移补丁并通过交叉编译验证 | ⏳ 计划中 |
+| **Core-1** | 硬件网表与引脚快照模型（`ravomio inspect`） | 解析器件引脚、网络映射与外设角色，输出结构化终端报告与 JSON | ✅ 已落地（JSON 快照解析；待接入官方 `.eprj3` 文件夹规范与 `lceda-pro` CLI） |
+| **Core-2** | 打板前静态检查与芯片底座（`ravomio check` / `ravomio chip`） | 拦住引脚冲突、未知/固定脚误用、AF 复用不支持（推荐候选脚）、外围器件拓扑不匹配、ESP32-S3 Strapping 引脚与时钟超频，每条附 `RuleProvenance` 溯源 | ✅ 已落地（13 款内置精确封装、5 类时钟树求解、Embassy `stm32-data` 导入） |
+| **Core-3** | 两版工程改版 Diff（`ravomio diff`） | 对比新旧版本，输出 `added`/`removed`/`remapped` 外设脚与主控变更 | ✅ 已落地 |
+| **Core-4** | 带预检护栏的代码生成（`ravomio gen`） | 生成前自动跑 `check` 拦截错误（支持 `--dry-run`），输出 C `board_pins.h` 与 Rust `board_init.rs` | ✅ 已落地 |
+| **Core-5** | 零依赖 ELF 内存与符号门禁（`ravomio size`） | 解析 ELF32/ELF64 Flash/RAM/Stack、`PT_LOAD`、`.symtab`（Rust demangling）、基线 Diff 与预算门禁 | ✅ 已落地 |
+| **Core-6** | 硬件闭环底座（`ravomio device` / `flash` / `monitor`） | `probe-rs` 目标映射、`espflash` 非破坏偏移写/只读备份、串口设备发现、安全复位、原始字节流容错、Backtrace 解码与 `evidence.json` 导出 | ✅ 已落地（主机与单测验证通过；物理板实测待接真机） |
+| **Core-7** | 实板证据驱动 ECO 与 AI-Ready 打包（`ravomio eco` / `pack`） | 由原理图 + `evidence.json` + ELF 报告生成可审计改版工单；定版一键输出 `BOARD_AI.md` + `SKILL.md` + C/Rust BSP + `platformio.ini` + `board_pack.json` | ✅ 已落地 |
+| **Core-8** | 权限分层 MCP Server + Agent Skill（`ravomio mcp --mode`） | 暴露 11 个强类型域工具（`read-only` / `build` / `hardware` 隔离），配套 `.agents/skills/ravomio/SKILL.md` | ✅ 已落地 |
+| **Case-1** | **案例 1：STM32F103C8T6 最小系统 + 外设扩展板** | 检出 `PA9` 复用冲突并拦截 `gen` → 修复版通过 `check`/`gen --dry-run`/`diff` | ✅ 快照样例已跑通（`examples/case1-stm32f103-conflict/`）；⏳ 待配真实 `.eprj3` 与 ST-LINK 实板 |
+| **Case-2** | **案例 2：立创·实战派 ESP32-S3 调试反哺改版闭环** | 由 `rev_a.json` + `evidence_bootloop.json` 跑 `ravomio eco` 产出 `GPIO0` 挪脚与 I2C 上拉/ADC Layout 工单 → `diff rev_a rev_b` 验证改版 | ✅ 快照与证据样例已跑通（`examples/case2-esp32s3-rev-eco/`）；⏳ 待配真实 `.eprj3` 与实板 |
+| **Case-3** | **案例 3：STM32F103 → GD32F103 跨主控换型与 AI-Ready 打包** | `diff` 识别主控切换 + 108 MHz 时钟重算 → `ravomio pack` 一键生成 `BOARD_AI.md` / `SKILL.md` / `board_pins.h` / `board_init.rs` / `platformio.ini` | ✅ 快照样例已跑通（`examples/case3-stm32-to-gd32-migration/`）；⏳ 待配真实 `.eprj3` 与交叉编译 |
 
 ---
 
@@ -42,31 +38,30 @@
 cargo build --release
 ```
 
-### 运行 Day-1 内置测试案例
+### 运行全部 3 个内置测试案例
 
 ```bash
-# 1. 查看引脚拓扑摘要
+# === 案例 1：STM32F103 引脚冲突拦截 → 修复 → 代码生成 ===
 cargo run -- inspect examples/case1-stm32f103-conflict/snapshot.json
-
-# 2. 执行打板前静态检查（冲突样例会检出 PA9 重复占用并返回非零退出码）
-cargo run -- check examples/case1-stm32f103-conflict/snapshot.json
-
-# 3. 修复版检查并通过后生成 C (board_pins.h) 与 Rust (board_init.rs) 代码
-cargo run -- check examples/case1-stm32f103-conflict/snapshot_fixed.json
-cargo run -- gen examples/case1-stm32f103-conflict/snapshot_fixed.json --out-dir /tmp/ravomio-gen
-
-# 4. 对比两版硬件改版引脚差异
+cargo run -- check examples/case1-stm32f103-conflict/snapshot.json              # exit 1: E001_PIN_CONFLICT (PA9)
+cargo run -- gen examples/case1-stm32f103-conflict/snapshot.json --dry-run    # 护栏拦截
+cargo run -- check examples/case1-stm32f103-conflict/snapshot_fixed.json      # PASS
+cargo run -- gen examples/case1-stm32f103-conflict/snapshot_fixed.json --dry-run
 cargo run -- diff examples/case1-stm32f103-conflict/snapshot.json examples/case1-stm32f103-conflict/snapshot_fixed.json
 
-# 5. 查询内置 MCU 封装、候选复用引脚与时钟树求解
-cargo run -- chip list
+# === 案例 2：ESP32-S3 实板调试证据反哺 Rev A -> Rev B 改版工单 ===
+cargo run -- eco examples/case2-esp32s3-rev-eco/rev_a.json --evidence examples/case2-esp32s3-rev-eco/evidence_bootloop.json
+cargo run -- diff examples/case2-esp32s3-rev-eco/rev_a.json examples/case2-esp32s3-rev-eco/rev_b.json
+
+# === 案例 3：STM32 -> GD32 跨主控迁移 + 一键输出 AI-Ready 开发板交付包 ===
+cargo run -- diff examples/case3-stm32-to-gd32-migration/stm32f103.json examples/case3-stm32-to-gd32-migration/gd32f103.json
+cargo run -- pack examples/case3-stm32-to-gd32-migration/gd32f103.json --out-dir /tmp/gd32-board-pack --dry-run
+
+# === 芯片库、ELF 门禁、烧录规划与 MCP Server ===
 cargo run -- chip inspect STM32F103C8T6 --signal USART1_TX --target-mhz 72
-
-# 6. 分析固件 ELF 内存占用、最大符号、PT_LOAD 段与预算门禁
 cargo run -- size ./target/debug/ravomio --top 10 --symbols 10 --segments
-
-# 7. 启动 stdio MCP Server（供 AI Coding Agent 调用）
-cargo run -- mcp
+cargo run -- flash target/app.bin --mcu ESP32-S3 --port /dev/ttyACM0 --offset 0x10000 --dry-run
+cargo run -- mcp --mode read-only
 ```
 
 ### 运行测试与代码检查

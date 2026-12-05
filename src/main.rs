@@ -6,6 +6,7 @@ use ravomio::chip_cfg::{
     solve_clock_for_target,
 };
 use ravomio::codegen::{generate_c_header, generate_rust_init};
+use ravomio::eco::plan_eco;
 use ravomio::error::Result;
 use ravomio::flash::{plan_flash, FlashOptions};
 use ravomio::loader::load_snapshot;
@@ -13,8 +14,9 @@ use ravomio::mcp::{self, McpMode};
 use ravomio::model::Severity;
 use ravomio::monitor::{
     annotate_lines_with_symbols, build_bench_evidence, list_serial_port_details,
-    sample_serial_session, ResetStrategy,
+    sample_serial_session, BenchEvidence, ResetStrategy,
 };
+use ravomio::pack::{build_board_pack, write_board_pack};
 use ravomio::size::{
     diff_memory_reports, inspect_elf_memory, inspect_or_load_report, save_report_json,
     MemoryBudget, SymbolResolver,
@@ -171,6 +173,46 @@ enum Command {
         #[arg(long)]
         save_evidence: Option<PathBuf>,
         /// Output structured JSON evidence.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate an auditable Rev A -> Rev B Hardware ECO plan from schematic, bench evidence, and ELF usage.
+    Eco {
+        /// Schematic snapshot path.
+        path: PathBuf,
+        /// Optional bench debugging evidence JSON (`evidence.json`).
+        #[arg(long)]
+        evidence: Option<PathBuf>,
+        /// Optional firmware ELF or saved JSON memory report.
+        #[arg(long)]
+        elf: Option<PathBuf>,
+        /// Optional MCU Flash capacity ceiling (bytes) for headroom checks.
+        #[arg(long)]
+        flash_capacity: Option<u64>,
+        /// Output structured JSON ECO report.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate an AI-Ready Board Pack (BOARD_AI.md, SKILL.md, C/Rust BSP, platformio.ini, board_pack.json).
+    Pack {
+        /// Verified schematic snapshot path.
+        path: PathBuf,
+        /// Output directory for the board pack.
+        #[arg(long, default_value = "board-pack")]
+        out_dir: PathBuf,
+        /// Optional bench evidence JSON to embed caveats.
+        #[arg(long)]
+        evidence: Option<PathBuf>,
+        /// Optional ELF or JSON memory report baseline.
+        #[arg(long)]
+        elf: Option<PathBuf>,
+        /// Preview generated files without writing to disk.
+        #[arg(long)]
+        dry_run: bool,
+        /// Bypass pre-flight static check errors.
+        #[arg(long)]
+        force: bool,
+        /// Output structured JSON bundle summary.
         #[arg(long)]
         json: bool,
     },
@@ -530,6 +572,110 @@ fn run(cli: Cli) -> Result<bool> {
                     for s in &evidence.symptoms {
                         eprintln!("  [{}] {}", s.code, s.summary);
                     }
+                }
+            }
+            Ok(true)
+        }
+        Command::Eco {
+            path,
+            evidence,
+            elf,
+            flash_capacity,
+            json,
+        } => {
+            let snap = load_snapshot(&path)?;
+            let ev_opt: Option<BenchEvidence> = match evidence.as_deref() {
+                Some(p) => Some(serde_json::from_str(&fs::read_to_string(p)?)?),
+                None => None,
+            };
+            let elf_opt = match elf.as_deref() {
+                Some(p) => Some(inspect_or_load_report(p)?),
+                None => None,
+            };
+            let report = plan_eco(&snap, ev_opt.as_ref(), elf_opt.as_ref(), flash_capacity);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "ECO Plan for {} ({} [{}]) — {} action(s), human approval required: {}",
+                    report.project,
+                    report.mcu,
+                    report.chip_provenance,
+                    report.actions.len(),
+                    report.requires_human_approval
+                );
+                for a in &report.actions {
+                    println!(
+                        "  [{} | {:?} | {:?}] target={} ({})",
+                        a.id, a.priority, a.domain, a.target, a.evidence_source
+                    );
+                    println!("    reason: {}", a.reason);
+                    println!("    action: {}", a.recommendation);
+                }
+            }
+            Ok(true)
+        }
+        Command::Pack {
+            path,
+            out_dir,
+            evidence,
+            elf,
+            dry_run,
+            force,
+            json,
+        } => {
+            let snap = load_snapshot(&path)?;
+            let ev_opt: Option<BenchEvidence> = match evidence.as_deref() {
+                Some(p) => Some(serde_json::from_str(&fs::read_to_string(p)?)?),
+                None => None,
+            };
+            let elf_opt = match elf.as_deref() {
+                Some(p) => Some(inspect_or_load_report(p)?),
+                None => None,
+            };
+            let bundle = build_board_pack(&snap, ev_opt.as_ref(), elf_opt.as_ref())?;
+            if !bundle.check_report.passed && !force {
+                eprintln!(
+                    "Blocked board pack: {} error(s) in {} (fix conflicts first or pass --force)",
+                    bundle.check_report.errors, bundle.project
+                );
+                for f in &bundle.check_report.findings {
+                    if f.severity == Severity::Error {
+                        eprintln!("  [ERROR] {}: {}", f.code, f.message);
+                    }
+                }
+                return Ok(false);
+            }
+            if dry_run {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&bundle)?);
+                } else {
+                    println!(
+                        "[dry-run] AI-Ready Board Pack for {} ({} files):",
+                        bundle.project,
+                        bundle.files.len()
+                    );
+                    for f in &bundle.files {
+                        println!(
+                            "  {} ({} B)",
+                            out_dir.join(&f.relative_path).display(),
+                            f.content.len()
+                        );
+                    }
+                }
+                return Ok(true);
+            }
+            let written = write_board_pack(&bundle, &out_dir)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&bundle)?);
+            } else {
+                println!(
+                    "Packed AI-Ready Board Pack for {} ({} files):",
+                    bundle.project,
+                    written.len()
+                );
+                for p in written {
+                    println!("  {}", p.display());
                 }
             }
             Ok(true)

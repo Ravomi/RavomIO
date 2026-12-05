@@ -1,0 +1,43 @@
+{
+  "project": "lckfb-esp32s3-ctrl",
+  "revision": "rev-a",
+  "mcu": {
+    "designator": "U1",
+    "part": "ESP32-S3-WROOM-1",
+    "package": "QFN-56",
+    "family": "esp32s3",
+    "target_sysclk_mhz": 240
+  },
+  "connections": [
+    {
+      "pin": "GPIO43",
+      "net": "UART0_TX",
+      "signal": "UART0_TX",
+      "peer": "U2:CH340C"
+    },
+    {
+      "pin": "GPIO44",
+      "net": "UART0_RX",
+      "signal": "UART0_RX",
+      "peer": "U2:CH340C"
+    },
+    {
+      "pin": "GPIO0",
+      "net": "EXT_ENABLE",
+      "signal": "GPIO_OUT",
+      "peer": "Q1:MOSFET"
+    },
+    {
+      "pin": "GPIO8",
+      "net": "IMU_SDA",
+      "signal": "I2C0_SDA",
+      "peer": "U3:ICM42688"
+    },
+    {
+      "pin": "GPIO9",
+      "net": "IMU_SCL",
+      "signal": "I2C0_SCL",
+      "peer": "U3:ICM42688"
+    }
+  ]
+}

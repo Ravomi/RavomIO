@@ -4,12 +4,15 @@ use crate::chip_cfg::{
     solve_clock_for_target,
 };
 use crate::codegen::{generate_c_header, generate_rust_init};
+use crate::eco::plan_eco;
 use crate::error::Result;
 use crate::flash::{plan_flash, FlashOptions};
 use crate::loader::load_snapshot;
 use crate::monitor::{
-    build_bench_evidence, list_serial_port_details, sample_serial_session, ResetStrategy,
+    build_bench_evidence, list_serial_port_details, sample_serial_session, BenchEvidence,
+    ResetStrategy,
 };
+use crate::pack::build_board_pack;
 use crate::size::{
     diff_memory_reports, inspect_elf_memory, inspect_or_load_report, MemoryBudget, SymbolResolver,
 };
@@ -171,6 +174,34 @@ pub fn handle_request(req: &Value, mode: McpMode) -> Option<Value> {
                             "until": { "type": "string" }
                         },
                         "required": ["port"]
+                    }
+                },
+                {
+                    "name": "eda_eco_plan",
+                    "description": "Generate an auditable Rev A -> Rev B Hardware ECO plan from a schematic snapshot, optional bench evidence.json, and optional ELF report.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string" },
+                            "evidence": { "type": "string" },
+                            "elf": { "type": "string" },
+                            "flash_capacity": { "type": "integer" }
+                        },
+                        "required": ["path"]
+                    }
+                },
+                {
+                    "name": "eda_pack_board",
+                    "description": "Preview an AI-Ready Board Pack (BOARD_AI.md, SKILL.md, C/Rust BSP, platformio.ini, board_pack.json); blocked on check errors unless force=true.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string" },
+                            "evidence": { "type": "string" },
+                            "elf": { "type": "string" },
+                            "force": { "type": "boolean" }
+                        },
+                        "required": ["path"]
                     }
                 }
             ]
@@ -399,6 +430,55 @@ fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Res
                 build_bench_evidence(port, baud, mcu, reset, lines, matched, resolver.as_ref());
             serde_json::to_string_pretty(&evidence).map_err(|e| e.to_string())?
         }
+        "eda_eco_plan" => {
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing `path`".to_string())?;
+            let snap = load_snapshot(Path::new(path)).map_err(|e| e.to_string())?;
+            let ev_opt: Option<BenchEvidence> = match args.get("evidence").and_then(Value::as_str) {
+                Some(p) => {
+                    let raw = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
+                    Some(serde_json::from_str(&raw).map_err(|e| e.to_string())?)
+                }
+                None => None,
+            };
+            let elf_opt = match args.get("elf").and_then(Value::as_str) {
+                Some(p) => Some(inspect_or_load_report(Path::new(p)).map_err(|e| e.to_string())?),
+                None => None,
+            };
+            let cap = args.get("flash_capacity").and_then(Value::as_u64);
+            let eco = plan_eco(&snap, ev_opt.as_ref(), elf_opt.as_ref(), cap);
+            serde_json::to_string_pretty(&eco).map_err(|e| e.to_string())?
+        }
+        "eda_pack_board" => {
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing `path`".to_string())?;
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+            let snap = load_snapshot(Path::new(path)).map_err(|e| e.to_string())?;
+            let ev_opt: Option<BenchEvidence> = match args.get("evidence").and_then(Value::as_str) {
+                Some(p) => {
+                    let raw = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
+                    Some(serde_json::from_str(&raw).map_err(|e| e.to_string())?)
+                }
+                None => None,
+            };
+            let elf_opt = match args.get("elf").and_then(Value::as_str) {
+                Some(p) => Some(inspect_or_load_report(Path::new(p)).map_err(|e| e.to_string())?),
+                None => None,
+            };
+            let bundle = build_board_pack(&snap, ev_opt.as_ref(), elf_opt.as_ref())
+                .map_err(|e| e.to_string())?;
+            if !bundle.check_report.passed && !force {
+                return Err(format!(
+                    "guardrail blocked board pack: {} error(s) found (run `eda_check` first or pass force=true)",
+                    bundle.check_report.errors
+                ));
+            }
+            serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?
+        }
         other => return Err(format!("unknown tool: {other}")),
     };
 
@@ -453,7 +533,7 @@ mod tests {
         )
         .expect("response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 11);
         assert!(tools.iter().any(|t| t["name"] == "eda_check"));
         assert!(tools.iter().any(|t| t["name"] == "eda_diff"));
         assert!(tools.iter().any(|t| t["name"] == "eda_chip_info"));
@@ -461,6 +541,8 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "device_list"));
         assert!(tools.iter().any(|t| t["name"] == "flash_plan"));
         assert!(tools.iter().any(|t| t["name"] == "monitor_sample"));
+        assert!(tools.iter().any(|t| t["name"] == "eda_eco_plan"));
+        assert!(tools.iter().any(|t| t["name"] == "eda_pack_board"));
 
         let chip_resp = handle_request(
             &json!({

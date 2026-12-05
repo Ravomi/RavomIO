@@ -85,9 +85,9 @@ ravomio pack → 一键输出「AI-Ready 开发板交付包」
 | **代码生成与预检** | `ravomio gen [--dry-run] [--force]` / `eda_codegen` | 默认先跑 `check` 拦截错误，生成含时钟频点与引脚宏的 `board_pins.h` 与 `board_init.rs` | ✅ 已落地（`d2b1135`） |
 | **ELF 体积与符号门禁** | `ravomio size` / `elf_size` | 零依赖 ELF32/ELF64 Flash/RAM/Stack 统计、`PT_LOAD` 分析、`.symtab` Rust demangling、基线 Diff、预算门禁与 `SymbolResolver` 地址反解 | ✅ 已落地（`ab49684`） |
 | **MCP 与 Agent Skill** | `ravomio mcp --mode read-only\|build\|hardware` + `.agents/skills/ravomio/SKILL.md` | 权限分层 stdio MCP Server 与标准 AI 工作流规范 | ✅ 已落地（`d2b1135`） |
-| **实板调试与证据采集** | `ravomio monitor` / `flash` / `evidence.json` | 串口设备发现、单句柄串口监控、实时 Backtrace 符号解码、导出结构化实板诊断证据 `evidence.json` | ⏳ Stage 3 计划中 |
-| **实板驱动硬件改版** | `ravomio eco` / `eda_eco_plan` | 输入「原理图快照 + ELF 报告 + `evidence.json`」，输出带依据的 Rev B 改版工单（对接嘉立创 EDA / `easyeda-agent`） | ⏳ Stage 4 计划中 |
-| **AI-Ready 开发板打包** | `ravomio pack` / `eda_pack_board` | 一键生成给 AI 用的开发板手册（`BOARD_AI.md`/`SKILL.md`）+ 同步 C/Rust BSP 库 + `board_pack.json` 约束包 | ⏳ Stage 4 计划中 |
+| **实板调试与证据采集** | `ravomio device` / `flash` / `monitor --save-evidence` / `device_list` / `flash_plan` / `monitor_sample` | `probe-rs` 目标映射、`espflash` 非破坏偏移写/只读备份、串口发现、安全复位、原始字节流容错、实时 Backtrace 解码与 `evidence.json` 导出 | ✅ 已落地（`23574f7`，主机与单测验证通过；物理板实测待接真机） |
+| **实板驱动硬件改版** | `ravomio eco` / `eda_eco_plan` | 输入「原理图快照 + ELF 报告 + `evidence.json`」，输出带依据、需人工审批的 Rev B 改版工单（对接嘉立创 EDA / `easyeda-agent`） | ✅ 已落地 |
+| **AI-Ready 开发板打包** | `ravomio pack` / `eda_pack_board` | 一键生成给 AI 用的开发板手册（`BOARD_AI.md`/`SKILL.md`）+ 同步 C/Rust BSP 库 + `platformio.ini` + `board_pack.json` 约束包 | ✅ 已落地 |
 
 ---
 
