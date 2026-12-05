@@ -27,7 +27,7 @@ use std::process::ExitCode;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "ravomio",
+    name = "mio",
     version,
     about = "让开发硬件像是写前端项目一样优雅简单 — 面向嘉立创 EDA (.eprj3) 的 MCU 校验与 MCP 工具"
 )]
@@ -169,7 +169,7 @@ enum Command {
         /// Stop early once a line contains this pattern.
         #[arg(long)]
         until: Option<String>,
-        /// Save structured bench evidence (`evidence.json`) for `ravomio eco`.
+        /// Save structured bench evidence (`evidence.json`) for `mio eco`.
         #[arg(long)]
         save_evidence: Option<PathBuf>,
         /// Output structured JSON evidence.

@@ -97,7 +97,7 @@ pub struct ClockPlanSummary {
     pub domains: Vec<ClockDomainSummary>,
 }
 
-/// Full result of running `ravomio check`.
+/// Full result of running `mio check`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CheckReport {
     pub project: String,
@@ -122,7 +122,7 @@ pub struct PinDiffEntry {
     pub new_net: Option<String>,
 }
 
-/// Revision diff summary returned by `ravomio diff`.
+/// Revision diff summary returned by `mio diff`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiffReport {
     pub before_project: String,

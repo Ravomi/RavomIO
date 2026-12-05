@@ -6,7 +6,7 @@ license = "MIT"
 description = "让开发硬件像是写前端项目一样优雅简单 — 面向嘉立创 EDA (.eprj3) 的 MCU 引脚校验、改版 Diff、固件代码生成与 MCP 工具"
 
 [[bin]]
-name = "ravomio"
+name = "mio"
 path = "src/main.rs"
 
 [dependencies]

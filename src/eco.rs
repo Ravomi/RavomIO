@@ -239,8 +239,7 @@ pub fn plan_eco(
                 }
                 "SYM_FIRMWARE_CRASH" => {
                     let bt = if ev.decoded_backtraces.is_empty() {
-                        "Inspect crash log with firmware ELF via `ravomio monitor --elf`."
-                            .to_string()
+                        "Inspect crash log with firmware ELF via `mio monitor --elf`.".to_string()
                     } else {
                         format!(
                             "Inspect decoded fault frames: {}",
@@ -300,7 +299,7 @@ pub fn plan_eco(
                     "Firmware Flash usage is {} B / {} B ({pct:.1}%, >= 85% headroom threshold).",
                     elf.flash_bytes, cap
                 ),
-                "Evaluate upgrading to a pin-compatible larger-Flash MCU variant and verify migration with `ravomio diff`.".to_string(),
+                "Evaluate upgrading to a pin-compatible larger-Flash MCU variant and verify migration with `mio diff`.".to_string(),
                 "elf_size:flash_headroom".to_string(),
             );
         }

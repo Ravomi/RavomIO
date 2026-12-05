@@ -50,7 +50,7 @@ pub fn format_serial_open_error(port_name: &str, err: &serialport::Error) -> Str
             "check that no other monitor holds this port and your user is in the `dialout`/`uucp` group",
         ),
         serialport::ErrorKind::Io(io::ErrorKind::NotFound) | serialport::ErrorKind::NoDevice => {
-            Some("device may have disconnected or re-enumerated after reset; run `ravomio device list`")
+            Some("device may have disconnected or re-enumerated after reset; run `mio device list`")
         }
         _ if lower.contains("busy")
             || lower.contains("in use")
@@ -324,7 +324,7 @@ pub fn sample_serial_session(
     Ok((all_lines, matched))
 }
 
-/// Structured symptom detected from real-board serial/debug telemetry, used to drive `ravomio eco`.
+/// Structured symptom detected from real-board serial/debug telemetry, used to drive `mio eco`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BenchSymptom {
     pub code: String,
