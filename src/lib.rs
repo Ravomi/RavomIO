@@ -11,3 +11,4 @@ pub mod model;
 pub mod monitor;
 pub mod pack;
 pub mod size;
+pub mod style;

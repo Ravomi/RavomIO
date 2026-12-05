@@ -21,6 +21,7 @@ use ravomio::size::{
     diff_memory_reports, inspect_elf_memory, inspect_or_load_report, save_report_json,
     MemoryBudget, SymbolResolver,
 };
+use ravomio::style;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -29,7 +30,8 @@ use std::process::ExitCode;
 #[command(
     name = "mio",
     version,
-    about = "让开发硬件像是写前端项目一样优雅简单 — 面向嘉立创 EDA (.eprj3) 的 MCU 校验与 MCP 工具"
+    styles = style::clap_styles(),
+    about = "Make hardware development as clean as frontend — EasyEDA (.eprj3) MCU validator, codegen, ECO, and MCP CLI"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -272,14 +274,23 @@ fn run(cli: Cli) -> Result<bool> {
                 println!("{}", serde_json::to_string_pretty(&snap)?);
             } else {
                 println!(
-                    "Project: {} ({}) | MCU: {} [{} / {}]",
-                    snap.project, snap.revision, snap.mcu.part, snap.mcu.package, snap.mcu.family
+                    "{} {} {}  MCU: {} {}",
+                    style::bold_cyan("◆"),
+                    style::bold_cyan(&snap.project),
+                    style::dim(&format!("({})", snap.revision)),
+                    style::bold_green(&snap.mcu.part),
+                    style::dim(&format!("[{} / {}]", snap.mcu.package, snap.mcu.family))
                 );
                 for conn in &snap.connections {
                     let peer = conn.peer.as_deref().unwrap_or("-");
                     println!(
-                        "  {:<8} {:<16} net={:<16} peer={}",
-                        conn.pin, conn.signal, conn.net, peer
+                        "  {} {:<16} {}={:<16} {}={}",
+                        style::bold_yellow(&format!("{:<8}", conn.pin)),
+                        conn.signal,
+                        style::dim("net"),
+                        conn.net,
+                        style::dim("peer"),
+                        peer
                     );
                 }
             }
@@ -292,31 +303,42 @@ fn run(cli: Cli) -> Result<bool> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!(
-                    "Check {} ({} [{}]): {} ({} error(s), {} warning(s))",
-                    report.project,
-                    report.mcu,
-                    report.chip_provenance,
-                    if report.passed { "PASS" } else { "FAIL" },
+                    "{} {} {} ({} error(s), {} warning(s))",
+                    if report.passed {
+                        style::badge_pass()
+                    } else {
+                        style::badge_fail()
+                    },
+                    style::bold_cyan(&report.project),
+                    style::dim(&format!("{} [{}]", report.mcu, report.chip_provenance)),
                     report.errors,
                     report.warnings
                 );
                 if let Some(clk) = &report.clock_plan {
                     println!(
-                        "  Clock: SYSCLK={} MHz, HCLK={} MHz, APB1={} MHz, APB2={} MHz (max {} MHz, valid={})",
+                        "  {} SYSCLK={} MHz, HCLK={} MHz, APB1={} MHz, APB2={} MHz {}",
+                        style::bold_green("Clock:"),
                         clk.solved_sysclk_mhz,
                         clk.hclk_mhz,
                         clk.apb1_mhz,
                         clk.apb2_mhz,
-                        clk.max_sysclk_mhz,
-                        clk.valid
+                        style::dim(&format!(
+                            "(max {} MHz, valid={})",
+                            clk.max_sysclk_mhz, clk.valid
+                        ))
                     );
                 }
                 for f in &report.findings {
                     let tag = match f.severity {
-                        Severity::Error => "ERROR",
-                        Severity::Warning => "WARN ",
+                        Severity::Error => style::badge_error(),
+                        Severity::Warning => style::badge_warn(),
                     };
-                    println!("  [{tag}] {} ({:?}): {}", f.code, f.provenance, f.message);
+                    println!(
+                        "  [{tag}] {} {}: {}",
+                        f.code,
+                        style::dim(&format!("({:?})", f.provenance)),
+                        f.message
+                    );
                 }
             }
             Ok(report.passed)
@@ -597,20 +619,25 @@ fn run(cli: Cli) -> Result<bool> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!(
-                    "ECO Plan for {} ({} [{}]) — {} action(s), human approval required: {}",
-                    report.project,
-                    report.mcu,
-                    report.chip_provenance,
+                    "{} {} ({}) — {} action(s), human approval required: {}",
+                    style::bold_cyan("ECO Plan:"),
+                    style::bold_green(&report.project),
+                    style::dim(&format!("{} [{}]", report.mcu, report.chip_provenance)),
                     report.actions.len(),
-                    report.requires_human_approval
+                    style::bold_yellow(&report.requires_human_approval.to_string())
                 );
                 for a in &report.actions {
                     println!(
-                        "  [{} | {:?} | {:?}] target={} ({})",
-                        a.id, a.priority, a.domain, a.target, a.evidence_source
+                        "  {} target={} {}",
+                        style::bold_yellow(&format!(
+                            "[{} | {:?} | {:?}]",
+                            a.id, a.priority, a.domain
+                        )),
+                        style::bold_cyan(&a.target),
+                        style::dim(&format!("({})", a.evidence_source))
                     );
-                    println!("    reason: {}", a.reason);
-                    println!("    action: {}", a.recommendation);
+                    println!("    {} {}", style::dim("reason:"), a.reason);
+                    println!("    {} {}", style::bold_green("action:"), a.recommendation);
                 }
             }
             Ok(true)
@@ -829,7 +856,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(err) => {
-            eprintln!("error: {err}");
+            eprintln!("{} {err}", style::bold_red("error:"));
             ExitCode::from(2)
         }
     }
