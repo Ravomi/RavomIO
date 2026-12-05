@@ -61,14 +61,38 @@ pub struct CheckFinding {
     pub message: String,
 }
 
+/// Evaluated frequency for one clock domain in the solved MCU clock tree.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClockDomainSummary {
+    pub name: String,
+    pub freq_label: String,
+    pub detail: String,
+    pub within_spec: bool,
+}
+
+/// Solved clock tree summary attached to a static check report.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClockPlanSummary {
+    pub solved_sysclk_mhz: u32,
+    pub hclk_mhz: u32,
+    pub apb1_mhz: u32,
+    pub apb2_mhz: u32,
+    pub max_sysclk_mhz: u32,
+    pub valid: bool,
+    pub domains: Vec<ClockDomainSummary>,
+}
+
 /// Full result of running `ravomio check`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CheckReport {
     pub project: String,
     pub mcu: String,
+    pub chip_provenance: String,
     pub passed: bool,
     pub errors: usize,
     pub warnings: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_plan: Option<ClockPlanSummary>,
     pub findings: Vec<CheckFinding>,
 }
 

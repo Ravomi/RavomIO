@@ -12,6 +12,8 @@ pub enum AppError {
     UnsupportedInput(PathBuf),
     #[error("invalid schematic snapshot: {0}")]
     InvalidSnapshot(String),
+    #[error("chip pack error: {0}")]
+    ChipPack(String),
 }
 
 /// Convenience result alias used across RavomIO.

@@ -1,24 +1,59 @@
+use crate::chip_cfg::{
+    evaluate_clock, find_pins_for_signal, resolve_chip_spec, solve_clock_for_target,
+    ChipPinoutSpec, PinDef, PinRole, PinoutProvenance,
+};
 use crate::model::{
-    CheckFinding, CheckReport, DiffReport, PinConnection, PinDiffEntry, SchematicSnapshot, Severity,
+    CheckFinding, CheckReport, ClockDomainSummary, ClockPlanSummary, DiffReport, PinConnection,
+    PinDiffEntry, SchematicSnapshot, Severity,
 };
 use std::collections::BTreeMap;
 
-/// Return the datasheet maximum SYSCLK (MHz) for well-known MCU families.
-fn max_sysclk_mhz(family: &str) -> Option<u32> {
-    match family.to_ascii_lowercase().as_str() {
-        "stm32f1" => Some(72),
-        "stm32f4" => Some(168),
-        "stm32c5" => Some(144),
-        "gd32f1" => Some(108),
-        "esp32s3" => Some(240),
-        "esp32c3" => Some(160),
-        _ => None,
-    }
+/// Find a physical pin on `spec` matching `pin_name` (exact or prefix before `-`, case-insensitive).
+fn find_pin<'a>(spec: &'a ChipPinoutSpec, pin_name: &str) -> Option<&'a PinDef> {
+    let needle = pin_name.trim().to_ascii_uppercase();
+    spec.pins.iter().find(|p| {
+        let upper = p.name.to_ascii_uppercase();
+        upper == needle || upper.split('-').next() == Some(needle.as_str())
+    })
 }
 
-/// Run static MCU pinout, debug-interface, and clock checks on a schematic snapshot.
+/// Whether `signal` names a specific MCU peripheral alternate function that should be verified
+/// against the pin's AF table (as opposed to a generic GPIO/LED/button alias).
+fn is_typed_peripheral_signal(signal: &str) -> bool {
+    let upper = signal.trim().to_ascii_uppercase();
+    const PREFIXES: &[&str] = &[
+        "USART", "UART", "LPUART", "SPI", "I2C", "I2S", "CAN", "FDCAN", "TIM", "USB", "SWDIO",
+        "SWCLK", "JTAG", "JTMS", "JTCK", "ADC", "DAC", "PWM", "ETH", "SDIO", "QSPI",
+    ];
+    PREFIXES.iter().any(|p| upper.starts_with(p))
+}
+
+/// Whether `signal` is an expected system/clock/reset signal allowed on fixed System/Reset pins.
+fn is_system_signal(signal: &str) -> bool {
+    let upper = signal.trim().to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "HSE_IN"
+            | "HSE_OUT"
+            | "OSC_IN"
+            | "OSC_OUT"
+            | "OSC32_IN"
+            | "OSC32_OUT"
+            | "XTAL1"
+            | "XTAL2"
+            | "NRST"
+            | "RESET"
+            | "BOOT0"
+            | "BOOT1"
+            | "EN"
+            | "CHIP_PU"
+    )
+}
+
+/// Run static MCU pinout, alternate-function, debug-interface, and clock-tree checks on a snapshot.
 pub fn check_snapshot(snapshot: &SchematicSnapshot) -> CheckReport {
     let mut findings = Vec::new();
+    let spec = resolve_chip_spec(&snapshot.mcu.part, Some(&snapshot.mcu.family));
 
     // 1. Detect duplicate pin assignments across distinct peripheral signals.
     let mut by_pin: BTreeMap<String, Vec<&PinConnection>> = BTreeMap::new();
@@ -47,25 +82,132 @@ pub fn check_snapshot(snapshot: &SchematicSnapshot) -> CheckReport {
         }
     }
 
-    // 2. Check target SYSCLK against MCU family ceiling.
-    if let (Some(target_mhz), Some(limit_mhz)) = (
-        snapshot.mcu.target_sysclk_mhz,
-        max_sysclk_mhz(&snapshot.mcu.family),
-    ) {
+    // 2. Check target SYSCLK against chip clock tree spec and solve PLL/bus dividers.
+    let clock_plan = if let Some(target_mhz) = snapshot.mcu.target_sysclk_mhz {
+        let limit_mhz = spec.clock.max_sysclk_mhz;
         if target_mhz > limit_mhz {
             findings.push(CheckFinding {
                 severity: Severity::Error,
                 code: "E002_SYSCLK_OVERCLOCK".to_string(),
                 pin: None,
                 message: format!(
-                    "Target SYSCLK {} MHz exceeds {} family limit ({} MHz)",
-                    target_mhz, snapshot.mcu.family, limit_mhz
+                    "Target SYSCLK {} MHz exceeds {} ({}) limit ({} MHz)",
+                    target_mhz,
+                    spec.mcu,
+                    spec.provenance.label(),
+                    limit_mhz
                 ),
             });
+            None
+        } else {
+            let solved_cfg =
+                solve_clock_for_target(&spec.clock, spec.clock.default_hse_mhz, target_mhz);
+            let rep = evaluate_clock(&spec.clock, &solved_cfg);
+            if !rep.is_valid() {
+                findings.push(CheckFinding {
+                    severity: Severity::Warning,
+                    code: "W002_CLOCK_SPEC_WARNING".to_string(),
+                    pin: None,
+                    message: format!(
+                        "Clock tree warning for {} at {} MHz: {}",
+                        spec.mcu,
+                        target_mhz,
+                        rep.warnings.join("; ")
+                    ),
+                });
+            }
+            Some(ClockPlanSummary {
+                solved_sysclk_mhz: rep.sysclk_mhz,
+                hclk_mhz: rep.hclk_mhz,
+                apb1_mhz: rep.apb1_mhz,
+                apb2_mhz: rep.apb2_mhz,
+                max_sysclk_mhz: limit_mhz,
+                valid: rep.is_valid(),
+                domains: rep
+                    .domains
+                    .into_iter()
+                    .map(|d| ClockDomainSummary {
+                        name: d.name,
+                        freq_label: d.freq_label,
+                        detail: d.detail,
+                        within_spec: d.within_spec,
+                    })
+                    .collect(),
+            })
+        }
+    } else {
+        None
+    };
+
+    // 3. When an exact chip spec (ExactPack or BuiltinExact) is available, verify pin existence,
+    //    fixed-pin misuse, and peripheral alternate-function compatibility.
+    if spec.provenance != PinoutProvenance::FamilyProfile {
+        for conn in &snapshot.connections {
+            let Some(pin_def) = find_pin(&spec, &conn.pin) else {
+                findings.push(CheckFinding {
+                    severity: Severity::Error,
+                    code: "E003_UNKNOWN_PIN".to_string(),
+                    pin: Some(conn.pin.clone()),
+                    message: format!(
+                        "Pin {} does not exist on {} ({}, {})",
+                        conn.pin,
+                        spec.mcu,
+                        spec.package,
+                        spec.provenance.label()
+                    ),
+                });
+                continue;
+            };
+
+            if let Some(fixed_role) = pin_def.fixed_role {
+                let allowed_fixed = matches!(fixed_role, PinRole::System | PinRole::Reset)
+                    && is_system_signal(&conn.signal);
+                if !allowed_fixed {
+                    findings.push(CheckFinding {
+                        severity: Severity::Error,
+                        code: "E004_FIXED_PIN_MISUSE".to_string(),
+                        pin: Some(conn.pin.clone()),
+                        message: format!(
+                            "Pin {} on {} is a fixed {:?} pin and cannot carry signal `{}`",
+                            pin_def.name, spec.mcu, fixed_role, conn.signal
+                        ),
+                    });
+                }
+                continue;
+            }
+
+            if is_typed_peripheral_signal(&conn.signal) {
+                let sig_upper = conn.signal.trim().to_ascii_uppercase();
+                let supported = pin_def
+                    .functions
+                    .iter()
+                    .any(|f| f.to_ascii_uppercase() == sig_upper);
+                if !supported {
+                    let candidates = find_pins_for_signal(&spec, &conn.signal);
+                    let hint = if candidates.is_empty() {
+                        "no alternate pin found in current chip spec".to_string()
+                    } else {
+                        format!("candidate pins: {}", candidates.join(", "))
+                    };
+                    findings.push(CheckFinding {
+                        severity: Severity::Error,
+                        code: "E005_UNSUPPORTED_AF".to_string(),
+                        pin: Some(conn.pin.clone()),
+                        message: format!(
+                            "Pin {} on {} ({}) does not support signal `{}`; {}",
+                            pin_def.name,
+                            spec.mcu,
+                            spec.provenance.label(),
+                            conn.signal,
+                            hint
+                        ),
+                    });
+                }
+            }
         }
     }
 
-    // 3. Warn if STM32/GD32 design omits SWDIO or SWCLK debug pins.
+    // 4. Warn if STM32/GD32 design omits SWDIO or SWCLK debug pins.
     let fam = snapshot.mcu.family.to_ascii_lowercase();
     if fam.starts_with("stm32") || fam.starts_with("gd32") {
         let has_swdio = snapshot
@@ -98,9 +240,11 @@ pub fn check_snapshot(snapshot: &SchematicSnapshot) -> CheckReport {
     CheckReport {
         project: snapshot.project.clone(),
         mcu: snapshot.mcu.part.clone(),
+        chip_provenance: spec.provenance.label().to_string(),
         passed: errors == 0,
         errors,
         warnings,
+        clock_plan,
         findings,
     }
 }
@@ -203,6 +347,7 @@ mod tests {
 
         let report = check_snapshot(&snap);
         assert!(!report.passed);
+        assert_eq!(report.chip_provenance, "Builtin Exact");
         assert_eq!(report.errors, 2);
         assert!(report
             .findings
@@ -213,6 +358,55 @@ mod tests {
             .iter()
             .any(|f| f.code == "E002_SYSCLK_OVERCLOCK"));
         assert!(report.findings.iter().any(|f| f.code == "W001_MISSING_SWD"));
+    }
+
+    #[test]
+    fn detects_unsupported_af_unknown_pin_and_suggests_candidate() {
+        let snap = SchematicSnapshot {
+            project: "af-mismatch".to_string(),
+            revision: "rev-a".to_string(),
+            mcu: sample_mcu(),
+            connections: vec![
+                PinConnection {
+                    pin: "PA7".to_string(),
+                    net: "TX_WRONG".to_string(),
+                    signal: "USART1_TX".to_string(),
+                    peer: None,
+                },
+                PinConnection {
+                    pin: "PZ99".to_string(),
+                    net: "BAD_PIN".to_string(),
+                    signal: "LED".to_string(),
+                    peer: None,
+                },
+                PinConnection {
+                    pin: "PA13".to_string(),
+                    net: "SWDIO".to_string(),
+                    signal: "SWDIO".to_string(),
+                    peer: None,
+                },
+                PinConnection {
+                    pin: "PA14".to_string(),
+                    net: "SWCLK".to_string(),
+                    signal: "SWCLK".to_string(),
+                    peer: None,
+                },
+            ],
+        };
+
+        let report = check_snapshot(&snap);
+        assert!(!report.passed);
+        assert!(report
+            .clock_plan
+            .as_ref()
+            .is_some_and(|c| c.valid && c.solved_sysclk_mhz == 72));
+        let af_err = report
+            .findings
+            .iter()
+            .find(|f| f.code == "E005_UNSUPPORTED_AF")
+            .expect("expected E005_UNSUPPORTED_AF");
+        assert!(af_err.message.contains("PA9"));
+        assert!(report.findings.iter().any(|f| f.code == "E003_UNKNOWN_PIN"));
     }
 
     #[test]

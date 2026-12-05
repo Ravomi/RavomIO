@@ -1,4 +1,8 @@
 use crate::checker::{check_snapshot, diff_snapshots};
+use crate::chip_cfg::{
+    default_chip_config, evaluate_clock, find_pins_for_signal, resolve_chip_spec,
+    solve_clock_for_target,
+};
 use crate::codegen::{generate_c_header, generate_rust_init};
 use crate::error::Result;
 use crate::loader::load_snapshot;
@@ -60,6 +64,20 @@ pub fn handle_request(req: &Value) -> Option<Value> {
                         "type": "object",
                         "properties": { "path": { "type": "string" } },
                         "required": ["path"]
+                    }
+                },
+                {
+                    "name": "eda_chip_info",
+                    "description": "Query MCU package pinout provenance, candidate pins for a peripheral signal, and solved clock tree.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "mcu": { "type": "string" },
+                            "family": { "type": "string" },
+                            "signal": { "type": "string" },
+                            "target_mhz": { "type": "integer" }
+                        },
+                        "required": ["mcu"]
                     }
                 }
             ]
@@ -131,6 +149,36 @@ fn dispatch_tool_call(params: Option<&Value>) -> std::result::Result<Value, Stri
             });
             serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?
         }
+        "eda_chip_info" => {
+            let mcu = args
+                .get("mcu")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing `mcu`".to_string())?;
+            let family = args.get("family").and_then(Value::as_str);
+            let signal = args.get("signal").and_then(Value::as_str);
+            let target_mhz = args
+                .get("target_mhz")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok());
+            let spec = resolve_chip_spec(mcu, family);
+            let candidates = signal.map(|s| find_pins_for_signal(&spec, s));
+            let solved_cfg = match target_mhz {
+                Some(mhz) => solve_clock_for_target(&spec.clock, spec.clock.default_hse_mhz, mhz),
+                None => default_chip_config(&spec).clock,
+            };
+            let clock_report = evaluate_clock(&spec.clock, &solved_cfg);
+            let info = json!({
+                "mcu": spec.mcu,
+                "core": spec.core,
+                "package": spec.package,
+                "provenance": spec.provenance.label(),
+                "pin_count": spec.pins.len(),
+                "max_sysclk_mhz": spec.clock.max_sysclk_mhz,
+                "signal_candidates": candidates,
+                "clock_report": clock_report,
+            });
+            serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?
+        }
         other => return Err(format!("unknown tool: {other}")),
     };
 
@@ -174,7 +222,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lists_all_four_eda_mcp_tools() {
+    fn lists_all_five_eda_mcp_tools_and_queries_chip_info() {
         let resp = handle_request(&json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -182,8 +230,30 @@ mod tests {
         }))
         .expect("response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 5);
         assert!(tools.iter().any(|t| t["name"] == "eda_check"));
         assert!(tools.iter().any(|t| t["name"] == "eda_diff"));
+        assert!(tools.iter().any(|t| t["name"] == "eda_chip_info"));
+
+        let chip_resp = handle_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "eda_chip_info",
+                "arguments": {
+                    "mcu": "STM32F103C8T6",
+                    "signal": "USART1_TX",
+                    "target_mhz": 72
+                }
+            }
+        }))
+        .expect("chip response");
+        let text = chip_resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text payload");
+        let parsed: Value = serde_json::from_str(text).expect("json payload");
+        assert_eq!(parsed["provenance"], "Builtin Exact");
+        assert_eq!(parsed["signal_candidates"], json!(["PA9"]));
     }
 }
