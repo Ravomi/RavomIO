@@ -13,8 +13,8 @@ use ravomio::loader::load_snapshot;
 use ravomio::mcp::{self, McpMode};
 use ravomio::model::Severity;
 use ravomio::monitor::{
-    annotate_lines_with_symbols, build_bench_evidence, list_serial_port_details,
-    sample_serial_session, BenchEvidence, ResetStrategy,
+    annotate_lines_with_symbols, build_bench_evidence, compress_serial_lines,
+    list_serial_port_details, sample_serial_session, BenchEvidence, ResetStrategy,
 };
 use ravomio::pack::{build_board_pack, write_board_pack};
 use ravomio::size::{
@@ -218,11 +218,22 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Deduplicate noisy serial or compiler logs in rtk style and report token/byte savings.
+    Compress {
+        /// Path to the raw log file.
+        path: PathBuf,
+        /// Output structured JSON with compression stats.
+        #[arg(long)]
+        json: bool,
+    },
     /// Start the stdio JSON-RPC 2.0 MCP server for AI Coding Agents.
     Mcp {
         /// Permission tier (`read-only` by default).
         #[arg(long, value_enum, default_value_t = McpMode::ReadOnly)]
         mode: McpMode,
+        /// Emit pretty-printed JSON payloads instead of compact token-saving JSON.
+        #[arg(long)]
+        pretty: bool,
     },
 }
 
@@ -707,8 +718,38 @@ fn run(cli: Cli) -> Result<bool> {
             }
             Ok(true)
         }
-        Command::Mcp { mode } => {
-            mcp::run_stdio_server(mode)?;
+        Command::Compress { path, json } => {
+            let raw_lines: Vec<String> = fs::read_to_string(&path)?
+                .lines()
+                .map(str::to_string)
+                .collect();
+            let (lines, stats) = compress_serial_lines(&raw_lines);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({
+                        "stats": stats,
+                        "lines": lines,
+                    }))?
+                );
+            } else {
+                println!(
+                    "{} {} -> {} lines ({} -> {} B, saved {:.1}%)",
+                    style::bold_green("Compressed:"),
+                    stats.raw_lines,
+                    stats.kept_lines,
+                    stats.raw_bytes,
+                    stats.compact_bytes,
+                    stats.saved_pct
+                );
+                for line in lines {
+                    println!("  {line}");
+                }
+            }
+            Ok(true)
+        }
+        Command::Mcp { mode, pretty } => {
+            mcp::run_stdio_server(mode, !pretty)?;
             Ok(true)
         }
     }

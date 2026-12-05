@@ -362,6 +362,7 @@ mod tests {
                 evidence_line: "waiting for download".to_string(),
             }],
             adc_noise_mv: Some(28.5),
+            compression: None,
         };
 
         let eco = plan_eco(&snap, Some(&ev), None, None);

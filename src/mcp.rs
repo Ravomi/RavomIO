@@ -9,8 +9,8 @@ use crate::error::Result;
 use crate::flash::{plan_flash, FlashOptions};
 use crate::loader::load_snapshot;
 use crate::monitor::{
-    build_bench_evidence, list_serial_port_details, sample_serial_session, BenchEvidence,
-    ResetStrategy,
+    build_bench_evidence, compress_serial_lines, list_serial_port_details, sample_serial_session,
+    BenchEvidence, ResetStrategy,
 };
 use crate::pack::build_board_pack;
 use crate::size::{
@@ -43,8 +43,19 @@ impl McpMode {
     }
 }
 
+fn serialize_payload<T: serde::Serialize>(
+    value: &T,
+    compact: bool,
+) -> std::result::Result<String, String> {
+    if compact {
+        serde_json::to_string(value).map_err(|e| e.to_string())
+    } else {
+        serde_json::to_string_pretty(value).map_err(|e| e.to_string())
+    }
+}
+
 /// Handle a single JSON-RPC 2.0 MCP request and return an optional response payload.
-pub fn handle_request(req: &Value, mode: McpMode) -> Option<Value> {
+pub fn handle_request(req: &Value, mode: McpMode, compact: bool) -> Option<Value> {
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
 
@@ -55,7 +66,8 @@ pub fn handle_request(req: &Value, mode: McpMode) -> Option<Value> {
             "serverInfo": {
                 "name": "ravomio",
                 "version": env!("CARGO_PKG_VERSION"),
-                "mode": mode.as_str()
+                "mode": mode.as_str(),
+                "compact": compact
             }
         })),
         "notifications/initialized" => return None,
@@ -203,10 +215,21 @@ pub fn handle_request(req: &Value, mode: McpMode) -> Option<Value> {
                         },
                         "required": ["path"]
                     }
+                },
+                {
+                    "name": "log_compress",
+                    "description": "Deduplicate noisy serial or compiler logs in rtk style while preserving errors/backtraces, returning compact lines and byte-saving stats.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string" },
+                            "lines": { "type": "array", "items": { "type": "string" } }
+                        }
+                    }
                 }
             ]
         })),
-        "tools/call" => dispatch_tool_call(req.get("params"), mode),
+        "tools/call" => dispatch_tool_call(req.get("params"), mode, compact),
         other => Err(format!("unsupported method: {other}")),
     };
 
@@ -221,7 +244,11 @@ pub fn handle_request(req: &Value, mode: McpMode) -> Option<Value> {
     Some(response)
 }
 
-fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Result<Value, String> {
+fn dispatch_tool_call(
+    params: Option<&Value>,
+    mode: McpMode,
+    compact: bool,
+) -> std::result::Result<Value, String> {
     let params = params.ok_or_else(|| "missing params".to_string())?;
     let name = params
         .get("name")
@@ -236,7 +263,7 @@ fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Res
                 .and_then(Value::as_str)
                 .ok_or_else(|| "missing `path`".to_string())?;
             let snap = load_snapshot(Path::new(path)).map_err(|e| e.to_string())?;
-            serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())?
+            serialize_payload(&snap, compact)?
         }
         "eda_check" => {
             let path = args
@@ -245,7 +272,7 @@ fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Res
                 .ok_or_else(|| "missing `path`".to_string())?;
             let snap = load_snapshot(Path::new(path)).map_err(|e| e.to_string())?;
             let report = check_snapshot(&snap);
-            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            serialize_payload(&report, compact)?
         }
         "eda_diff" => {
             let before = args
@@ -259,7 +286,7 @@ fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Res
             let b = load_snapshot(Path::new(before)).map_err(|e| e.to_string())?;
             let a = load_snapshot(Path::new(after)).map_err(|e| e.to_string())?;
             let diff = diff_snapshots(&b, &a);
-            serde_json::to_string_pretty(&diff).map_err(|e| e.to_string())?
+            serialize_payload(&diff, compact)?
         }
         "eda_codegen" => {
             let path = args
@@ -281,7 +308,7 @@ fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Res
                 "board_pins.h": generate_c_header(&snap),
                 "board_init.rs": generate_rust_init(&snap),
             });
-            serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?
+            serialize_payload(&bundle, compact)?
         }
         "eda_chip_info" => {
             let mcu = args
@@ -311,7 +338,7 @@ fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Res
                 "signal_candidates": candidates,
                 "clock_report": clock_report,
             });
-            serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?
+            serialize_payload(&info, compact)?
         }
         "elf_size" => {
             let path = args
@@ -350,11 +377,11 @@ fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Res
                 "budget_passed": budget_res.is_ok(),
                 "budget_error": budget_res.err().map(|e| e.to_string()),
             });
-            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+            serialize_payload(&out, compact)?
         }
         "device_list" => {
             let devices = list_serial_port_details();
-            serde_json::to_string_pretty(&devices).map_err(|e| e.to_string())?
+            serialize_payload(&devices, compact)?
         }
         "flash_plan" => {
             let mcu = args
@@ -381,7 +408,7 @@ fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Res
                     .map(std::path::PathBuf::from),
             };
             let plan = plan_flash(mcu, Path::new(artifact), &opts).map_err(|e| e.to_string())?;
-            serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?
+            serialize_payload(&plan, compact)?
         }
         "monitor_sample" => {
             if mode != McpMode::Hardware {
@@ -428,7 +455,7 @@ fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Res
                     .map_err(|e| e.to_string())?;
             let evidence =
                 build_bench_evidence(port, baud, mcu, reset, lines, matched, resolver.as_ref());
-            serde_json::to_string_pretty(&evidence).map_err(|e| e.to_string())?
+            serialize_payload(&evidence, compact)?
         }
         "eda_eco_plan" => {
             let path = args
@@ -449,7 +476,7 @@ fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Res
             };
             let cap = args.get("flash_capacity").and_then(Value::as_u64);
             let eco = plan_eco(&snap, ev_opt.as_ref(), elf_opt.as_ref(), cap);
-            serde_json::to_string_pretty(&eco).map_err(|e| e.to_string())?
+            serialize_payload(&eco, compact)?
         }
         "eda_pack_board" => {
             let path = args
@@ -477,7 +504,25 @@ fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Res
                     bundle.check_report.errors
                 ));
             }
-            serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?
+            serialize_payload(&bundle, compact)?
+        }
+        "log_compress" => {
+            let raw_lines: Vec<String> =
+                if let Some(path) = args.get("path").and_then(Value::as_str) {
+                    std::fs::read_to_string(path)
+                        .map_err(|e| e.to_string())?
+                        .lines()
+                        .map(str::to_string)
+                        .collect()
+                } else if let Some(arr) = args.get("lines").and_then(Value::as_array) {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                } else {
+                    return Err("provide either `path` or `lines`".to_string());
+                };
+            let (lines, stats) = compress_serial_lines(&raw_lines);
+            serialize_payload(&json!({ "stats": stats, "lines": lines }), compact)?
         }
         other => return Err(format!("unknown tool: {other}")),
     };
@@ -488,7 +533,7 @@ fn dispatch_tool_call(params: Option<&Value>, mode: McpMode) -> std::result::Res
 }
 
 /// Run the stdio JSON-RPC 2.0 MCP server loop until EOF.
-pub fn run_stdio_server(mode: McpMode) -> Result<()> {
+pub fn run_stdio_server(mode: McpMode, compact: bool) -> Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -509,7 +554,7 @@ pub fn run_stdio_server(mode: McpMode) -> Result<()> {
                 continue;
             }
         };
-        if let Some(resp) = handle_request(&req, mode) {
+        if let Some(resp) = handle_request(&req, mode, compact) {
             writeln!(stdout, "{resp}")?;
             stdout.flush()?;
         }
@@ -522,7 +567,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lists_all_six_mcp_tools_and_queries_chip_info() {
+    fn lists_all_twelve_mcp_tools_and_queries_chip_info() {
         let resp = handle_request(
             &json!({
                 "jsonrpc": "2.0",
@@ -530,10 +575,11 @@ mod tests {
                 "method": "tools/list"
             }),
             McpMode::ReadOnly,
+            true,
         )
         .expect("response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 12);
         assert!(tools.iter().any(|t| t["name"] == "eda_check"));
         assert!(tools.iter().any(|t| t["name"] == "eda_diff"));
         assert!(tools.iter().any(|t| t["name"] == "eda_chip_info"));
@@ -543,6 +589,7 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "monitor_sample"));
         assert!(tools.iter().any(|t| t["name"] == "eda_eco_plan"));
         assert!(tools.iter().any(|t| t["name"] == "eda_pack_board"));
+        assert!(tools.iter().any(|t| t["name"] == "log_compress"));
 
         let chip_resp = handle_request(
             &json!({
@@ -559,6 +606,7 @@ mod tests {
                 }
             }),
             McpMode::ReadOnly,
+            true,
         )
         .expect("chip response");
         let text = chip_resp["result"]["content"][0]["text"]
@@ -584,6 +632,7 @@ mod tests {
                 }
             }),
             McpMode::ReadOnly,
+            true,
         )
         .expect("response");
         assert!(resp["error"]["message"]
@@ -605,11 +654,39 @@ mod tests {
                 }
             }),
             McpMode::ReadOnly,
+            true,
         )
         .expect("response");
         assert!(resp["error"]["message"]
             .as_str()
             .expect("error msg")
             .contains("requires `--mode hardware`"));
+    }
+
+    #[test]
+    fn compact_mode_emits_single_line_json_and_compresses_logs() {
+        let resp = handle_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "log_compress",
+                    "arguments": {
+                        "lines": ["tick", "tick", "tick", "tick", "ERROR: crash"]
+                    }
+                }
+            }),
+            McpMode::ReadOnly,
+            true,
+        )
+        .expect("response");
+        let text = resp["result"]["content"][0]["text"].as_str().expect("text");
+        assert!(
+            !text.contains('\n'),
+            "compact MCP output must be single-line JSON"
+        );
+        let parsed: Value = serde_json::from_str(text).expect("json");
+        assert_eq!(parsed["lines"], json!(["[x4] tick", "ERROR: crash"]));
     }
 }

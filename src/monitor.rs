@@ -324,6 +324,91 @@ pub fn sample_serial_session(
     Ok((all_lines, matched))
 }
 
+/// Token/byte savings summary produced by `rtk`-style serial/log deduplication.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CompressionStats {
+    pub raw_lines: usize,
+    pub kept_lines: usize,
+    pub raw_bytes: usize,
+    pub compact_bytes: usize,
+    pub saved_pct: f64,
+}
+
+fn is_critical_log_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    [
+        "error",
+        "warn",
+        "fault",
+        "panic",
+        "backtrace",
+        "nack",
+        "timeout",
+        "download",
+        "brownout",
+        "wdt",
+        "watchdog",
+        "assert",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+/// Deduplicate noisy serial/compiler logs in `rtk` style: folds consecutive and repeated
+/// non-critical lines into `[xN] <line>` while preserving all fault/error/warning lines verbatim.
+pub fn compress_serial_lines(lines: &[String]) -> (Vec<String>, CompressionStats) {
+    use std::collections::HashMap;
+
+    let raw_bytes: usize = lines.iter().map(|l| l.len() + 1).sum();
+    let mut out: Vec<String> = Vec::new();
+    let mut seen_non_critical: HashMap<&str, usize> = HashMap::new();
+    let mut counts: Vec<(String, usize, bool)> = Vec::new();
+
+    for line in lines {
+        let critical = is_critical_log_line(line);
+        if critical {
+            counts.push((line.clone(), 1, true));
+            continue;
+        }
+        if let Some(last) = counts.last_mut() {
+            if !last.2 && last.0 == *line {
+                last.1 += 1;
+                continue;
+            }
+        }
+        if let Some(&idx) = seen_non_critical.get(line.as_str()) {
+            counts[idx].1 += 1;
+        } else {
+            let idx = counts.len();
+            seen_non_critical.insert(line.as_str(), idx);
+            counts.push((line.clone(), 1, false));
+        }
+    }
+
+    for (text, count, critical) in counts {
+        if !critical && count > 1 {
+            out.push(format!("[x{count}] {text}"));
+        } else {
+            out.push(text);
+        }
+    }
+
+    let compact_bytes: usize = out.iter().map(|l| l.len() + 1).sum();
+    let saved_pct = if raw_bytes > 0 && compact_bytes < raw_bytes {
+        ((raw_bytes - compact_bytes) as f64 / raw_bytes as f64) * 100.0
+    } else {
+        0.0
+    };
+    let stats = CompressionStats {
+        raw_lines: lines.len(),
+        kept_lines: out.len(),
+        raw_bytes,
+        compact_bytes,
+        saved_pct: (saved_pct * 10.0).round() / 10.0,
+    };
+    (out, stats)
+}
+
 /// Structured symptom detected from real-board serial/debug telemetry, used to drive `mio eco`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BenchSymptom {
@@ -347,6 +432,9 @@ pub struct BenchEvidence {
     /// Optional external physical measurement: measured ADC noise standard deviation (mV).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adc_noise_mv: Option<f32>,
+    /// Optional `rtk`-style log compression stats for captured serial lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<CompressionStats>,
 }
 
 /// Extract structured hardware/firmware symptoms from captured serial lines and decoded backtraces.
@@ -404,16 +492,19 @@ pub fn build_bench_evidence(
         }
     }
 
+    let (compact_lines, compression) = compress_serial_lines(&lines);
+
     BenchEvidence {
         port: port.to_string(),
         baud,
         mcu,
         reset,
         matched_pattern,
-        captured_lines: lines,
+        captured_lines: compact_lines,
         decoded_backtraces,
         symptoms,
         adc_noise_mv: None,
+        compression: Some(compression),
     }
 }
 
@@ -501,5 +592,23 @@ mod tests {
             select_reopened_port("/dev/ttyACM0", &[acm1, acm2], true),
             "/dev/ttyACM0"
         );
+    }
+
+    #[test]
+    fn compress_serial_lines_folds_spam_and_preserves_faults() {
+        let mut raw = Vec::new();
+        for _ in 0..100 {
+            raw.push("INFO loop tick ok".to_string());
+        }
+        raw.push("ERROR: HardFault at 0x08001234".to_string());
+        for _ in 0..50 {
+            raw.push("INFO loop tick ok".to_string());
+        }
+        let (compact, stats) = compress_serial_lines(&raw);
+        assert_eq!(stats.raw_lines, 151);
+        assert_eq!(stats.kept_lines, 2);
+        assert!(stats.saved_pct > 90.0);
+        assert_eq!(compact[0], "[x150] INFO loop tick ok");
+        assert_eq!(compact[1], "ERROR: HardFault at 0x08001234");
     }
 }
