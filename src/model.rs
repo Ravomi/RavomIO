@@ -52,11 +52,26 @@ pub enum Severity {
     Warning,
 }
 
+/// Source/provenance explaining what evidence backs a check finding.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleProvenance {
+    /// Derived directly from the schematic netlist (e.g. duplicate pin occupancy).
+    SchematicNetlist,
+    /// Backed by an exact chip/package datasheet pin rule (e.g. AF matrix or strapping pins).
+    ExactPinMatrix,
+    /// Backed by an MCU family datasheet ceiling (e.g. max SYSCLK MHz or SWD requirements).
+    FamilyDatasheetLimit,
+    /// Inferred by tracing the peer component connected on the same net (e.g. CH340 -> UART).
+    PeerTopologyInferred,
+}
+
 /// One diagnostic finding emitted by the static MCU pin/clock checker.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CheckFinding {
     pub severity: Severity,
     pub code: String,
+    pub provenance: RuleProvenance,
     pub pin: Option<String>,
     pub message: String,
 }

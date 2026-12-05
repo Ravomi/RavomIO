@@ -8,7 +8,7 @@ use ravomio::chip_cfg::{
 use ravomio::codegen::{generate_c_header, generate_rust_init};
 use ravomio::error::Result;
 use ravomio::loader::load_snapshot;
-use ravomio::mcp;
+use ravomio::mcp::{self, McpMode};
 use ravomio::model::Severity;
 use ravomio::size::{
     diff_memory_reports, inspect_elf_memory, inspect_or_load_report, save_report_json, MemoryBudget,
@@ -49,11 +49,17 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Generate C (`board_pins.h`) and Rust (`board_init.rs`) pin and clock bindings.
+    /// Generate C (`board_pins.h`) and Rust (`board_init.rs`) pin and clock bindings after pre-flight checks.
     Gen {
         path: PathBuf,
         #[arg(long, default_value = "generated")]
         out_dir: PathBuf,
+        /// Preview generated output paths and byte sizes without writing files.
+        #[arg(long)]
+        dry_run: bool,
+        /// Bypass pre-flight check errors and generate anyway.
+        #[arg(long)]
+        force: bool,
     },
     /// Query built-in MCU specs, installed Chip Packs, alternate functions, and clock trees.
     Chip {
@@ -99,7 +105,11 @@ enum Command {
         json: bool,
     },
     /// Start the stdio JSON-RPC 2.0 MCP server for AI Coding Agents.
-    Mcp,
+    Mcp {
+        /// Permission tier (`read-only` by default).
+        #[arg(long, value_enum, default_value_t = McpMode::ReadOnly)]
+        mode: McpMode,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -185,7 +195,7 @@ fn run(cli: Cli) -> Result<bool> {
                         Severity::Error => "ERROR",
                         Severity::Warning => "WARN ",
                     };
-                    println!("  [{tag}] {}: {}", f.code, f.message);
+                    println!("  [{tag}] {} ({:?}): {}", f.code, f.provenance, f.message);
                 }
             }
             Ok(report.passed)
@@ -220,13 +230,46 @@ fn run(cli: Cli) -> Result<bool> {
             }
             Ok(true)
         }
-        Command::Gen { path, out_dir } => {
+        Command::Gen {
+            path,
+            out_dir,
+            dry_run,
+            force,
+        } => {
             let snap = load_snapshot(&path)?;
-            fs::create_dir_all(&out_dir)?;
+            let check = check_snapshot(&snap);
+            if !check.passed && !force {
+                eprintln!(
+                    "Blocked codegen: {} error(s) in {} (fix conflicts first or pass --force)",
+                    check.errors, snap.project
+                );
+                for f in &check.findings {
+                    if f.severity == Severity::Error {
+                        eprintln!("  [ERROR] {}: {}", f.code, f.message);
+                    }
+                }
+                return Ok(false);
+            }
+            let c_code = generate_c_header(&snap);
+            let rs_code = generate_rust_init(&snap);
             let c_path = out_dir.join("board_pins.h");
             let rs_path = out_dir.join("board_init.rs");
-            fs::write(&c_path, generate_c_header(&snap))?;
-            fs::write(&rs_path, generate_rust_init(&snap))?;
+            if dry_run {
+                println!(
+                    "[dry-run] would write {} ({} B)",
+                    c_path.display(),
+                    c_code.len()
+                );
+                println!(
+                    "[dry-run] would write {} ({} B)",
+                    rs_path.display(),
+                    rs_code.len()
+                );
+                return Ok(true);
+            }
+            fs::create_dir_all(&out_dir)?;
+            fs::write(&c_path, c_code)?;
+            fs::write(&rs_path, rs_code)?;
             println!("Generated {}", c_path.display());
             println!("Generated {}", rs_path.display());
             Ok(true)
@@ -305,8 +348,8 @@ fn run(cli: Cli) -> Result<bool> {
             }
             Ok(budget_res.is_ok())
         }
-        Command::Mcp => {
-            mcp::run_stdio_server()?;
+        Command::Mcp { mode } => {
+            mcp::run_stdio_server(mode)?;
             Ok(true)
         }
     }

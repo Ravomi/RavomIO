@@ -4,7 +4,7 @@ use crate::chip_cfg::{
 };
 use crate::model::{
     CheckFinding, CheckReport, ClockDomainSummary, ClockPlanSummary, DiffReport, PinConnection,
-    PinDiffEntry, SchematicSnapshot, Severity,
+    PinDiffEntry, RuleProvenance, SchematicSnapshot, Severity,
 };
 use std::collections::BTreeMap;
 
@@ -50,6 +50,54 @@ fn is_system_signal(signal: &str) -> bool {
     )
 }
 
+/// Infer the expected peripheral class from a peer component label (e.g. `"U2:CH340C"` -> `"UART"`).
+pub fn infer_peripheral_from_peer(peer: &str) -> Option<&'static str> {
+    let upper = peer.to_ascii_uppercase();
+    if upper.contains("CH340") || upper.contains("CP210") || upper.contains("FT232") {
+        Some("UART")
+    } else if upper.contains("TJA1050")
+        || upper.contains("SN65HVD")
+        || upper.contains("SIT1050")
+        || upper.contains("MCP2551")
+    {
+        Some("CAN")
+    } else if upper.contains("MHZ") || upper.contains("XTAL") || upper.contains("OSC") {
+        Some("OSC")
+    } else if upper.contains("SWD") || upper.contains("STLINK") || upper.contains("JTAG") {
+        Some("DEBUG")
+    } else {
+        None
+    }
+}
+
+fn signal_matches_inferred_class(signal: &str, expected: &str) -> bool {
+    let upper = signal.to_ascii_uppercase();
+    match expected {
+        "UART" => {
+            upper.contains("UART")
+                || upper.contains("USART")
+                || upper.contains("TX")
+                || upper.contains("RX")
+        }
+        "CAN" => upper.contains("CAN"),
+        "OSC" => {
+            upper.contains("HSE")
+                || upper.contains("LSE")
+                || upper.contains("OSC")
+                || upper.contains("XTAL")
+        }
+        "DEBUG" => upper.contains("SWD") || upper.contains("JTAG") || upper.contains("NRST"),
+        _ => true,
+    }
+}
+
+fn is_esp32s3_strapping_pin(pin: &str) -> bool {
+    matches!(
+        pin.trim().to_ascii_uppercase().as_str(),
+        "GPIO0" | "GPIO3" | "GPIO45" | "GPIO46"
+    )
+}
+
 /// Run static MCU pinout, alternate-function, debug-interface, and clock-tree checks on a snapshot.
 pub fn check_snapshot(snapshot: &SchematicSnapshot) -> CheckReport {
     let mut findings = Vec::new();
@@ -73,6 +121,7 @@ pub fn check_snapshot(snapshot: &SchematicSnapshot) -> CheckReport {
             findings.push(CheckFinding {
                 severity: Severity::Error,
                 code: "E001_PIN_CONFLICT".to_string(),
+                provenance: RuleProvenance::SchematicNetlist,
                 pin: Some(pin.clone()),
                 message: format!(
                     "Pin {pin} is claimed by multiple signals: {}",
@@ -89,6 +138,7 @@ pub fn check_snapshot(snapshot: &SchematicSnapshot) -> CheckReport {
             findings.push(CheckFinding {
                 severity: Severity::Error,
                 code: "E002_SYSCLK_OVERCLOCK".to_string(),
+                provenance: RuleProvenance::FamilyDatasheetLimit,
                 pin: None,
                 message: format!(
                     "Target SYSCLK {} MHz exceeds {} ({}) limit ({} MHz)",
@@ -107,6 +157,7 @@ pub fn check_snapshot(snapshot: &SchematicSnapshot) -> CheckReport {
                 findings.push(CheckFinding {
                     severity: Severity::Warning,
                     code: "W002_CLOCK_SPEC_WARNING".to_string(),
+                    provenance: RuleProvenance::FamilyDatasheetLimit,
                     pin: None,
                     message: format!(
                         "Clock tree warning for {} at {} MHz: {}",
@@ -147,6 +198,7 @@ pub fn check_snapshot(snapshot: &SchematicSnapshot) -> CheckReport {
                 findings.push(CheckFinding {
                     severity: Severity::Error,
                     code: "E003_UNKNOWN_PIN".to_string(),
+                    provenance: RuleProvenance::ExactPinMatrix,
                     pin: Some(conn.pin.clone()),
                     message: format!(
                         "Pin {} does not exist on {} ({}, {})",
@@ -166,6 +218,7 @@ pub fn check_snapshot(snapshot: &SchematicSnapshot) -> CheckReport {
                     findings.push(CheckFinding {
                         severity: Severity::Error,
                         code: "E004_FIXED_PIN_MISUSE".to_string(),
+                        provenance: RuleProvenance::ExactPinMatrix,
                         pin: Some(conn.pin.clone()),
                         message: format!(
                             "Pin {} on {} is a fixed {:?} pin and cannot carry signal `{}`",
@@ -192,6 +245,7 @@ pub fn check_snapshot(snapshot: &SchematicSnapshot) -> CheckReport {
                     findings.push(CheckFinding {
                         severity: Severity::Error,
                         code: "E005_UNSUPPORTED_AF".to_string(),
+                        provenance: RuleProvenance::ExactPinMatrix,
                         pin: Some(conn.pin.clone()),
                         message: format!(
                             "Pin {} on {} ({}) does not support signal `{}`; {}",
@@ -222,8 +276,41 @@ pub fn check_snapshot(snapshot: &SchematicSnapshot) -> CheckReport {
             findings.push(CheckFinding {
                 severity: Severity::Warning,
                 code: "W001_MISSING_SWD".to_string(),
+                provenance: RuleProvenance::FamilyDatasheetLimit,
                 pin: None,
                 message: "SWD debug pins (SWDIO/SWCLK) are incomplete; flashing/debugging may require BOOT0 UART recovery.".to_string(),
+            });
+        }
+    }
+
+    // 5. Cross-check peer component topology and ESP32-S3 strapping pins.
+    for conn in &snapshot.connections {
+        if let Some(peer) = conn.peer.as_deref() {
+            if let Some(expected_class) = infer_peripheral_from_peer(peer) {
+                if !signal_matches_inferred_class(&conn.signal, expected_class) {
+                    findings.push(CheckFinding {
+                        severity: Severity::Warning,
+                        code: "W003_TOPOLOGY_MISMATCH".to_string(),
+                        provenance: RuleProvenance::PeerTopologyInferred,
+                        pin: Some(conn.pin.clone()),
+                        message: format!(
+                            "Pin {} connects to peer `{peer}` (inferred {expected_class}), but declared signal is `{}`",
+                            conn.pin, conn.signal
+                        ),
+                    });
+                }
+            }
+        }
+        if fam == "esp32s3" && is_esp32s3_strapping_pin(&conn.pin) {
+            findings.push(CheckFinding {
+                severity: Severity::Warning,
+                code: "W004_STRAPPING_PIN".to_string(),
+                provenance: RuleProvenance::ExactPinMatrix,
+                pin: Some(conn.pin.clone()),
+                message: format!(
+                    "ESP32-S3 strapping pin {} is assigned to `{}`; verify external pull-up/down does not disrupt boot mode",
+                    conn.pin, conn.signal
+                ),
             });
         }
     }
@@ -452,5 +539,44 @@ mod tests {
             .changes
             .iter()
             .any(|c| c.kind == "added" && c.signal == "SWDIO"));
+    }
+
+    #[test]
+    fn detects_peer_topology_mismatch_and_esp32s3_strapping_pin() {
+        let snap = SchematicSnapshot {
+            project: "esp-demo".to_string(),
+            revision: "rev-a".to_string(),
+            mcu: McuInfo {
+                designator: "U1".to_string(),
+                part: "ESP32-S3-WROOM-1".to_string(),
+                package: "QFN-56".to_string(),
+                family: "esp32s3".to_string(),
+                target_sysclk_mhz: Some(240),
+            },
+            connections: vec![
+                PinConnection {
+                    pin: "GPIO10".to_string(),
+                    net: "SENSOR_BUS".to_string(),
+                    signal: "SENSOR_DATA".to_string(),
+                    peer: Some("U2:CH340C".to_string()),
+                },
+                PinConnection {
+                    pin: "GPIO45".to_string(),
+                    net: "LED_CTRL".to_string(),
+                    signal: "LED_OUT".to_string(),
+                    peer: None,
+                },
+            ],
+        };
+
+        let report = check_snapshot(&snap);
+        assert!(report.passed);
+        assert!(report.findings.iter().any(|f| {
+            f.code == "W003_TOPOLOGY_MISMATCH"
+                && f.provenance == RuleProvenance::PeerTopologyInferred
+        }));
+        assert!(report.findings.iter().any(|f| {
+            f.code == "W004_STRAPPING_PIN" && f.provenance == RuleProvenance::ExactPinMatrix
+        }));
     }
 }

@@ -7,12 +7,35 @@ use crate::codegen::{generate_c_header, generate_rust_init};
 use crate::error::Result;
 use crate::loader::load_snapshot;
 use crate::size::{diff_memory_reports, inspect_elf_memory, inspect_or_load_report, MemoryBudget};
+use clap::ValueEnum;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
+/// Permission tier governing what operations the RavomIO MCP server may execute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum McpMode {
+    /// Inspect, check, diff, chip query, ELF sizing, and dry-run codegen preview only.
+    ReadOnly,
+    /// Allow build / file-writing tools in addition to read-only tools.
+    Build,
+    /// Allow hardware-mutating tools (flash / serial control) in addition to build tools.
+    Hardware,
+}
+
+impl McpMode {
+    /// Stable lowercase identifier exposed in MCP `initialize` metadata.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::Build => "build",
+            Self::Hardware => "hardware",
+        }
+    }
+}
+
 /// Handle a single JSON-RPC 2.0 MCP request and return an optional response payload.
-pub fn handle_request(req: &Value) -> Option<Value> {
+pub fn handle_request(req: &Value, mode: McpMode) -> Option<Value> {
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
 
@@ -22,7 +45,8 @@ pub fn handle_request(req: &Value) -> Option<Value> {
             "capabilities": { "tools": {} },
             "serverInfo": {
                 "name": "ravomio",
-                "version": env!("CARGO_PKG_VERSION")
+                "version": env!("CARGO_PKG_VERSION"),
+                "mode": mode.as_str()
             }
         })),
         "notifications/initialized" => return None,
@@ -60,10 +84,13 @@ pub fn handle_request(req: &Value) -> Option<Value> {
                 },
                 {
                     "name": "eda_codegen",
-                    "description": "Generate C (board_pins.h) and Rust (board_init.rs) pin bindings from a schematic snapshot.",
+                    "description": "Preview C (board_pins.h) and Rust (board_init.rs) pin bindings; blocked when eda_check reports errors unless force=true.",
                     "inputSchema": {
                         "type": "object",
-                        "properties": { "path": { "type": "string" } },
+                        "properties": {
+                            "path": { "type": "string" },
+                            "force": { "type": "boolean" }
+                        },
                         "required": ["path"]
                     }
                 },
@@ -100,7 +127,7 @@ pub fn handle_request(req: &Value) -> Option<Value> {
                 }
             ]
         })),
-        "tools/call" => dispatch_tool_call(req.get("params")),
+        "tools/call" => dispatch_tool_call(req.get("params"), mode),
         other => Err(format!("unsupported method: {other}")),
     };
 
@@ -115,7 +142,10 @@ pub fn handle_request(req: &Value) -> Option<Value> {
     Some(response)
 }
 
-fn dispatch_tool_call(params: Option<&Value>) -> std::result::Result<Value, String> {
+fn dispatch_tool_call(
+    params: Option<&Value>,
+    _mode: McpMode,
+) -> std::result::Result<Value, String> {
     let params = params.ok_or_else(|| "missing params".to_string())?;
     let name = params
         .get("name")
@@ -160,8 +190,18 @@ fn dispatch_tool_call(params: Option<&Value>) -> std::result::Result<Value, Stri
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "missing `path`".to_string())?;
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
             let snap = load_snapshot(Path::new(path)).map_err(|e| e.to_string())?;
+            let check = check_snapshot(&snap);
+            if !check.passed && !force {
+                return Err(format!(
+                    "guardrail blocked codegen: {} error(s) found (run `eda_check` first or pass force=true)",
+                    check.errors
+                ));
+            }
             let bundle = json!({
+                "check_passed": check.passed,
+                "warnings": check.warnings,
                 "board_pins.h": generate_c_header(&snap),
                 "board_init.rs": generate_rust_init(&snap),
             });
@@ -245,7 +285,7 @@ fn dispatch_tool_call(params: Option<&Value>) -> std::result::Result<Value, Stri
 }
 
 /// Run the stdio JSON-RPC 2.0 MCP server loop until EOF.
-pub fn run_stdio_server() -> Result<()> {
+pub fn run_stdio_server(mode: McpMode) -> Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -266,7 +306,7 @@ pub fn run_stdio_server() -> Result<()> {
                 continue;
             }
         };
-        if let Some(resp) = handle_request(&req) {
+        if let Some(resp) = handle_request(&req, mode) {
             writeln!(stdout, "{resp}")?;
             stdout.flush()?;
         }
@@ -280,11 +320,14 @@ mod tests {
 
     #[test]
     fn lists_all_six_mcp_tools_and_queries_chip_info() {
-        let resp = handle_request(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/list"
-        }))
+        let resp = handle_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list"
+            }),
+            McpMode::ReadOnly,
+        )
         .expect("response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
         assert_eq!(tools.len(), 6);
@@ -293,19 +336,22 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "eda_chip_info"));
         assert!(tools.iter().any(|t| t["name"] == "elf_size"));
 
-        let chip_resp = handle_request(&json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "eda_chip_info",
-                "arguments": {
-                    "mcu": "STM32F103C8T6",
-                    "signal": "USART1_TX",
-                    "target_mhz": 72
+        let chip_resp = handle_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "eda_chip_info",
+                    "arguments": {
+                        "mcu": "STM32F103C8T6",
+                        "signal": "USART1_TX",
+                        "target_mhz": 72
+                    }
                 }
-            }
-        }))
+            }),
+            McpMode::ReadOnly,
+        )
         .expect("chip response");
         let text = chip_resp["result"]["content"][0]["text"]
             .as_str()
@@ -313,5 +359,28 @@ mod tests {
         let parsed: Value = serde_json::from_str(text).expect("json payload");
         assert_eq!(parsed["provenance"], "Builtin Exact");
         assert_eq!(parsed["signal_candidates"], json!(["PA9"]));
+    }
+
+    #[test]
+    fn eda_codegen_guardrail_blocks_conflicting_snapshot() {
+        let resp = handle_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "eda_codegen",
+                    "arguments": {
+                        "path": "examples/case1-stm32f103-conflict/snapshot.json"
+                    }
+                }
+            }),
+            McpMode::ReadOnly,
+        )
+        .expect("response");
+        assert!(resp["error"]["message"]
+            .as_str()
+            .expect("error msg")
+            .contains("guardrail blocked codegen"));
     }
 }
