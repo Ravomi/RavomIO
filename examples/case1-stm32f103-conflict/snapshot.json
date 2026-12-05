@@ -1,0 +1,43 @@
+{
+  "project": "stm32f103-ext-board",
+  "revision": "rev-a-conflict",
+  "mcu": {
+    "designator": "U1",
+    "part": "STM32F103C8T6",
+    "package": "LQFP-48",
+    "family": "stm32f1",
+    "target_sysclk_mhz": 72
+  },
+  "connections": [
+    {
+      "pin": "PA9",
+      "net": "USART1_TX",
+      "signal": "USART1_TX",
+      "peer": "U2:CH340C"
+    },
+    {
+      "pin": "PA10",
+      "net": "USART1_RX",
+      "signal": "USART1_RX",
+      "peer": "U2:CH340C"
+    },
+    {
+      "pin": "PA9",
+      "net": "MOTOR_PWM",
+      "signal": "TIM1_CH2",
+      "peer": "J3:ESC"
+    },
+    {
+      "pin": "PA13",
+      "net": "SWDIO",
+      "signal": "SWDIO",
+      "peer": "J1:SWD"
+    },
+    {
+      "pin": "PA14",
+      "net": "SWCLK",
+      "signal": "SWCLK",
+      "peer": "J1:SWD"
+    }
+  ]
+}

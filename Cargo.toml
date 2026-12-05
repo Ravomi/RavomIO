@@ -1,0 +1,23 @@
+[package]
+name = "ravomio"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "让开发硬件像是写前端项目一样优雅简单 — 面向嘉立创 EDA (.eprj3) 的 MCU 引脚校验、改版 Diff、固件代码生成与 MCP 工具"
+
+[[bin]]
+name = "ravomio"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+wildcard_imports = "warn"
