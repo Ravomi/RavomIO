@@ -1,0 +1,14 @@
+[package]
+name = "@name@"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+esp-hal = { version = "=1.0.0", features = ["esp32c3", "unstable"] }
+esp-bootloader-esp-idf = { version = "0.4", features = ["esp32c3"] }
+esp-println = { version = "0.16", default-features = false, features = ["esp32c3", "jtag-serial"] }
+
+[profile.dev]
+opt-level = "s"
+
+[workspace]
