@@ -17,6 +17,9 @@ enum Action {
     #[command(visible_alias = "n")]
     New {
         path: PathBuf,
+        /// Include the CPUI desktop preview and shared counter model
+        #[arg(long)]
+        ui: bool,
         #[arg(long, default_value=BOARD)]
         board: String,
     },
@@ -26,9 +29,19 @@ enum Action {
         #[arg(long, default_value=BOARD)]
         board: String,
     },
+    /// Open this project's CPUI desktop preview
+    Preview,
+    /// Simulate the application clock in a desktop window
+    Sim {
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=100))]
+        speed: u32,
+    },
     /// Compile the firmware
     #[command(visible_alias = "b")]
     Build {
+        /// Enable CATCAT ST7789 and button wiring
+        #[arg(long)]
+        catcat: bool,
         #[arg(long)]
         release: bool,
     },
@@ -55,6 +68,9 @@ enum Action {
 
 #[derive(Args)]
 struct Upload {
+    /// Enable CATCAT ST7789 and button wiring
+    #[arg(long)]
+    catcat: bool,
     #[arg(long)]
     release: bool,
     #[arg(short, long)]
@@ -69,7 +85,7 @@ fn execute(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-fn build(release: bool) -> Result<PathBuf> {
+fn build(release: bool, catcat: bool) -> Result<PathBuf> {
     let mut cargo = Command::new("cargo");
     cargo.args([
         "build",
@@ -77,6 +93,9 @@ fn build(release: bool) -> Result<PathBuf> {
         TARGET,
         "--message-format=json-render-diagnostics",
     ]);
+    if catcat {
+        cargo.args(["--features", "catcat"]);
+    }
     if release {
         cargo.arg("--release");
     }
@@ -113,7 +132,7 @@ fn device(action: &str, port: Option<String>) -> Command {
 
 fn upload(opts: Upload, monitor: bool) -> Result<()> {
     let project = Project::load()?;
-    let image = build(opts.release)?;
+    let image = build(opts.release, opts.catcat)?;
     let mut cmd = device("flash", opts.port);
     if monitor {
         cmd.args(["--monitor", "--monitor-baud"])
@@ -153,12 +172,40 @@ fn doctor() -> Result<()> {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Action::New { path, board } => scaffold(&path, board, false),
-        Action::Init { board } => scaffold(&env::current_dir()?, board, true),
-        Action::Doctor => doctor(),
-        Action::Build { release } => {
+        Action::New { path, board, ui } => scaffold(&path, board, false, ui),
+        Action::Init { board } => scaffold(&env::current_dir()?, board, true, false),
+        action @ (Action::Preview | Action::Sim { .. }) => {
             Project::load()?;
-            println!("{}", build(release)?.display());
+            let manifest = "preview/Cargo.toml";
+            ensure!(
+                std::path::Path::new(manifest).is_file(),
+                "No preview found. Create a UI project with `mio new dashboard --ui`."
+            );
+            let host = Command::new("rustc")
+                .args(["--print", "host-tuple"])
+                .output()?;
+            ensure!(host.status.success(), "Cannot detect rustc host target");
+            let mut cargo = Command::new("cargo");
+            cargo.args([
+                "run",
+                "--manifest-path",
+                manifest,
+                "--target",
+                std::str::from_utf8(&host.stdout)?.trim(),
+            ]);
+            if let Action::Sim { speed } = action {
+                ensure!(
+                    std::path::Path::new("preview/sim.rs").is_file(),
+                    "This project has no simulator. Generate a new --ui project."
+                );
+                cargo.args(["--", "--sim"]).arg(speed.to_string());
+            }
+            execute(&mut cargo)
+        }
+        Action::Doctor => doctor(),
+        Action::Build { release, catcat } => {
+            Project::load()?;
+            println!("{}", build(release, catcat)?.display());
             Ok(())
         }
         Action::Flash(opts) => upload(opts, false),

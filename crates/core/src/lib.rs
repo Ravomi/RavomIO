@@ -23,7 +23,7 @@ impl Project {
     }
 }
 
-pub fn scaffold(dir: &Path, board: String, init: bool) -> Result<()> {
+pub fn scaffold(dir: &Path, board: String, init: bool, ui: bool) -> Result<()> {
     ensure!(board == BOARD, "Only {BOARD} is supported");
     let name = dir
         .file_name()
@@ -50,21 +50,55 @@ pub fn scaffold(dir: &Path, board: String, init: bool) -> Result<()> {
     }
     fs::create_dir(dir.join("src"))?;
     fs::create_dir(dir.join(".cargo"))?;
-    for (path, data) in [
+    let mut manifest = include_str!("../template/manifest.toml").replace("@name@", name);
+    if ui {
+        manifest
+            .push_str("\n[dependencies.ravomio-ui]\npath = \"ui\"\n\n[dependencies.embedded-hal]\nversion = \"1\"\noptional = true\n\n[features]\ncatcat = [\"dep:embedded-hal\"]\n");
+    }
+    let mut files: Vec<(&str, String)> = vec![
         ("mio.toml", config),
+        ("Cargo.toml", manifest),
         (
-            "Cargo.toml",
-            include_str!("../template/manifest.toml").replace("@name@", name),
+            "src/main.rs",
+            if ui {
+                include_str!("../template/dashboard.rs")
+            } else {
+                include_str!("../template/main.rs")
+            }
+            .into(),
         ),
-        ("src/main.rs", include_str!("../template/main.rs").into()),
         (
             ".cargo/config.toml",
             format!(
                 "[build]\ntarget = \"{TARGET}\"\n\n[target.{TARGET}]\nrustflags = [\"-C\", \"link-arg=-Tlinkall.x\"]\n"
             ),
         ),
-        (".gitignore", "/target/\n".into()),
-    ] {
+        (".gitignore", "target/\n".into()),
+    ];
+    if ui {
+        fs::create_dir(dir.join("preview"))?;
+        fs::create_dir_all(dir.join("ui/src"))?;
+        files.extend([
+            ("ui/Cargo.toml", include_str!("../../ui/Cargo.toml").into()),
+            ("ui/src/lib.rs", include_str!("../../ui/src/lib.rs").into()),
+            ("src/view.rs", include_str!("../template/view.rs").into()),
+            (
+                "src/catcat.rs",
+                include_str!("../template/catcat.rs").into(),
+            ),
+            ("src/model.rs", include_str!("../template/model.rs").into()),
+            (
+                "preview/Cargo.toml",
+                include_str!("../template/preview.toml").into(),
+            ),
+            ("preview/sim.rs", include_str!("../template/sim.rs").into()),
+            (
+                "preview/main.rs",
+                include_str!("../template/preview.rs").into(),
+            ),
+        ]);
+    }
+    for (path, data) in files {
         use std::io::Write;
         fs::File::create_new(dir.join(path))?.write_all(data.as_bytes())?;
     }

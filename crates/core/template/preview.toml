@@ -1,0 +1,15 @@
+[package]
+name = "dashboard-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "dashboard-preview"
+path = "main.rs"
+
+[dependencies]
+ravomio-ui = { path = "../ui" }
+cpui = "=0.3.0"
+
+[workspace]
