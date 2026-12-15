@@ -2,7 +2,7 @@
 
 ## 本轮 9 项进度（[结果与复跑方法](bench/README.md)）
 
-- [x] #15 CPUI 应用模拟器：`mio sim --speed 2`，暂停、单步、重置。
+- [x] #15 RavomIO 应用模拟器：`mio sim --speed 2`，暂停、单步、重置。
 - [x] #7 四组 HAL、引导库和串口配置交叉链接；不代表实测 UART。
 - [x] #8 跨工程共享 Cargo 产物，校验编辑失效与干净重建的 ELF 哈希。
 - [x] #9 分析 Cargo 任务解锁链，比较默认并行与 `-j4`。
@@ -21,10 +21,10 @@
 
 ## P1 · 官方 UI/UX
 
-**选型：[CPUI](https://github.com/DEEIX-AI/cpui)（Apache-2.0）作为 RavomIO 官方桌面 UI/UX 框架。** 用于桌面工具和嵌入式界面预览。上游面向桌面，CPU 软件渲染不代表支持 MCU 裸机。CLI 和固件不依赖桌面窗口系统。
+基于 CPUI 移植的共享界面已拆分为 `ravomio-ui`、`ravomio-hal` 和 `ravomio-host`。CLI 和固件不依赖桌面窗口系统。
 
-- [x] `mio new dashboard --ui` → `cd dashboard` → `mio preview`：CPUI 计数器、按钮和进度条。桌面与固件共享 `src/model.rs`；桌面用按钮，C3 固件按秒计数并输出到 USB 串口，尚未接屏。
-- [ ] 确定 C3 外接显示屏、分辨率、总线及输入设备；评估 CPUI 的布局、控件和绘制逻辑能否抽取为 `no_std` 子集。若不能，保留共享状态与交互规范，单独实现屏端绘制。
+- [x] `mio new dashboard --ui` → `cd dashboard` → `mio preview`：桌面和 CATCAT 固件共享 `src/model.rs` 与 `src/view.rs`。
+- [x] 提取 `no_std` 布局、控件与绘制核心，适配 CATCAT ST7789 RGB565；实屏验证见 #14。
 - [ ] 用相同输入序列验证桌面和实板的计数、进度及布局；记录固件大小、峰值 RAM、局部刷新耗时和空闲重绘次数。
 
 ## P1 · 先测量，再优化

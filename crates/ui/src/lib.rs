@@ -1,131 +1,219 @@
-#![no_std]
-use embedded_graphics::{
-    mono_font::{MonoTextStyle, ascii::FONT_10X20},
-    pixelcolor::Rgb565,
-    prelude::*,
-    primitives::{PrimitiveStyle, Rectangle},
-    text::{Baseline, Text},
+//! `ravomio-ui`: `#![no_std]`, allocation-free immediate-mode UI for MCUs and hosts.
+//!
+//! The same view code draws into a 1-bit OLED page buffer, an RGB565 strip buffer, or a desktop
+//! window (via `ravomio-host`). Drivers live in `ravomio-hal`. Derived from CPUI v0.3.0
+//! (Apache-2.0, Chenyme and DEEIX AI); see `NOTICE`.
+#![cfg_attr(not(test), no_std)]
+
+pub mod accel;
+pub mod cjk_fonts;
+pub mod damage;
+pub mod font;
+pub mod icon;
+pub mod icons;
+pub mod motion;
+pub mod pal;
+pub mod pixel;
+pub mod render;
+pub mod surface;
+pub mod text;
+pub mod ui;
+
+pub use crate::icons::{
+    Category as IconCategory, IconName, Placement as IconPlacement, Shape as IconShape,
+};
+pub use accel::{
+    AccelStats, AcceleratedStripBuffer, AsyncDisplaySink, ChromArt2dSim, DmaFrameStats, HwAccel2d,
+    render_strips_accelerated_dma, render_strips_dma_ping_pong,
+};
+pub use cjk_fonts::{FONT_CJK_12_1BPP, FONT_CJK_15_4BPP, FONT_CJK_20_4BPP};
+pub use damage::{DamageList, MonoPage, PageIter, StripIter};
+pub use font::{
+    BitmapFont, FONT_5X7, Font5x7, PackedFont, PackedGlyph, TextFont, WrappedLineIter,
+    draw_text_line, draw_text_wrapped, is_cjk_breakable, measure_text_wrapped,
+};
+pub use icon::{draw_icon, draw_icon_rotated};
+pub use motion::{AnimContext, AnimKey, Animator, Easing, Glide, Motion, Transition};
+pub use pal::{
+    Clock, EmbeddedPal, FrameInput, InputSource, InputTracker, NullInput, Pal, PalError, PalEvent,
+};
+pub use pixel::{Color, Mono1, Pixel, Rgb565, Xrgb8888};
+pub use render::{DisplaySink, FrameStats, MonoPageSink, render_mono_pages, render_strips};
+pub use surface::{Canvas, ClippedCanvas, MonoPageBuffer, StripBuffer};
+pub use text::FixedText;
+pub use ui::{
+    App, Axis, ButtonVariant, DialogAction, Input, Response, StatusState, Style, Theme, Tone, Ui,
 };
 
-pub const WIDTH: usize = 284;
-pub const HEIGHT: usize = 240;
-const ROWS: usize = 4;
-pub const BYTES: usize = WIDTH * ROWS * 2;
-
-#[derive(Clone, Copy)]
-pub enum Widget<'a, A> {
-    Heading(&'a str),
-    Progress(u8, u8),
-    Button(&'a str, A),
+/// Physical pixel bounds, exclusive right and bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct IRect {
+    pub x0: i32,
+    pub y0: i32,
+    pub x1: i32,
+    pub y1: i32,
 }
 
-pub fn press<A: Copy>(widgets: &[Widget<'_, A>], index: usize) -> Option<A> {
-    widgets
-        .iter()
-        .filter_map(|w| match w {
-            Widget::Button(_, a) => Some(*a),
-            _ => None,
-        })
-        .nth(index)
-}
-
-struct Stripe {
-    top: i32,
-    bytes: [u8; BYTES],
-}
-impl Dimensions for Stripe {
-    fn bounding_box(&self) -> Rectangle {
-        Rectangle::new(
-            Point::new(0, self.top),
-            Size::new(WIDTH as u32, ROWS as u32),
-        )
-    }
-}
-impl DrawTarget for Stripe {
-    type Color = Rgb565;
-    type Error = core::convert::Infallible;
-    fn draw_iter<I: IntoIterator<Item = Pixel<Rgb565>>>(
-        &mut self,
-        pixels: I,
-    ) -> Result<(), Self::Error> {
-        let bounds = self.bounding_box();
-        for Pixel(p, c) in pixels {
-            if bounds.contains(p) {
-                let i = 2 * ((p.y - self.top) as usize * WIDTH + p.x as usize);
-                self.bytes[i..i + 2].copy_from_slice(&c.into_storage().to_be_bytes());
-            }
-        }
-        Ok(())
-    }
-}
-impl Stripe {
-    fn bar(&mut self, y: i32, width: u32, color: Rgb565) {
-        Rectangle::new(Point::new(16, y), Size::new(width, 32))
-            .intersection(&self.bounding_box())
-            .into_styled(PrimitiveStyle::with_fill(color))
-            .draw(self)
-            .unwrap();
-    }
-    fn label(&mut self, y: i32, s: &str) {
-        Text::with_baseline(
-            s,
-            Point::new(24, y + 6),
-            MonoTextStyle::new(&FONT_10X20, Rgb565::WHITE),
-            Baseline::Top,
-        )
-        .draw(self)
-        .unwrap();
-    }
-}
-/// Stream big-endian RGB565, with a single four-row scratch buffer.
-pub fn render<A>(widgets: &[Widget<'_, A>], mut send: impl FnMut(&[u8; BYTES])) {
-    let mut stripe = Stripe {
-        top: 0,
-        bytes: [0; BYTES],
+impl IRect {
+    /// Canonical empty rectangle.
+    pub const EMPTY: Self = Self {
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
     };
-    for top in (0..HEIGHT).step_by(ROWS) {
-        stripe.top = top as i32;
-        stripe.bytes.fill(0);
-        for (i, w) in widgets.iter().take(5).enumerate() {
-            let y = 12 + 44 * i as i32;
-            if stripe.top >= y + 32 || stripe.top + ROWS as i32 <= y {
-                continue;
-            }
-            match w {
-                Widget::Heading(s) => stripe.label(y, s),
-                Widget::Progress(n, max) => {
-                    stripe.bar(y, 252, Rgb565::new(3, 8, 6));
-                    stripe.bar(
-                        y,
-                        252 * u32::from(*n.min(max)) / u32::from((*max).max(1)),
-                        Rgb565::CYAN,
+
+    /// Creates a physical-pixel rectangle from top-left `(x, y)` and size `(w, h)`.
+    #[inline]
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        let w = if w < 0 { 0 } else { w };
+        let h = if h < 0 { 0 } else { h };
+        Self {
+            x0: x,
+            y0: y,
+            x1: x.saturating_add(w),
+            y1: y.saturating_add(h),
+        }
+    }
+
+    /// Width in physical pixels (`0` if empty).
+    #[inline]
+    pub const fn width(self) -> i32 {
+        if self.x1 > self.x0 {
+            self.x1 - self.x0
+        } else {
+            0
+        }
+    }
+
+    /// Height in physical pixels (`0` if empty).
+    #[inline]
+    pub const fn height(self) -> i32 {
+        if self.y1 > self.y0 {
+            self.y1 - self.y0
+        } else {
+            0
+        }
+    }
+
+    /// Returns `true` when width or height is zero or negative.
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+
+    /// Returns whether physical pixel `(x, y)` lies inside `[x0, x1) × [y0, y1)`.
+    #[inline]
+    pub const fn contains(self, x: i32, y: i32) -> bool {
+        x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1
+    }
+
+    /// Returns the intersection of two physical rectangles (or [`Self::EMPTY`] if disjoint).
+    #[inline]
+    pub const fn intersect(self, other: Self) -> Self {
+        let x0 = if self.x0 > other.x0 {
+            self.x0
+        } else {
+            other.x0
+        };
+        let y0 = if self.y0 > other.y0 {
+            self.y0
+        } else {
+            other.y0
+        };
+        let x1 = if self.x1 < other.x1 {
+            self.x1
+        } else {
+            other.x1
+        };
+        let y1 = if self.y1 < other.y1 {
+            self.y1
+        } else {
+            other.y1
+        };
+        if x0 >= x1 || y0 >= y1 {
+            Self::EMPTY
+        } else {
+            Self { x0, y0, x1, y1 }
+        }
+    }
+
+    /// Returns the smallest rectangle enclosing both `self` and `other`.
+    #[inline]
+    pub const fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        Self {
+            x0: if self.x0 < other.x0 {
+                self.x0
+            } else {
+                other.x0
+            },
+            y0: if self.y0 < other.y0 {
+                self.y0
+            } else {
+                other.y0
+            },
+            x1: if self.x1 > other.x1 {
+                self.x1
+            } else {
+                other.x1
+            },
+            y1: if self.y1 > other.y1 {
+                self.y1
+            } else {
+                other.y1
+            },
+        }
+    }
+
+    /// Returns `true` if two non-empty rectangles overlap or share an edge.
+    #[inline]
+    pub const fn intersects_or_touches(self, other: Self) -> bool {
+        if self.is_empty() || other.is_empty() {
+            return false;
+        }
+        self.x0 <= other.x1 && other.x0 <= self.x1 && self.y0 <= other.y1 && other.y0 <= self.y1
+    }
+
+    /// Changed pixels of a stationary, opaque, square-ended horizontal bar.
+    /// Both lengths are in pixels. Initial paint, style or layout changes need full redraw.
+    pub fn bar_damage(self, old: u32, new: u32) -> Option<Self> {
+        let edge = |n| self.x0.saturating_add_unsigned(n).min(self.x1);
+        let x0 = edge(old.min(new));
+        let x1 = edge(old.max(new));
+        (self.y0 < self.y1 && x0 < x1).then_some(Self { x0, x1, ..self })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn compare_full_redraw() {
+        let rect = IRect {
+            x0: 16,
+            y0: 40,
+            x1: 268,
+            y1: 72,
+        };
+        for old in 0..=253 {
+            for new in 0..=253 {
+                let damage = rect.bar_damage(old, new);
+                for x in 0..284 {
+                    let filled = |length: u32| (16..268).contains(&x) && x - 16 < length as i32;
+                    assert_eq!(
+                        damage.is_some_and(|r| (r.x0..r.x1).contains(&x)),
+                        filled(old) != filled(new)
                     );
                 }
-                Widget::Button(s, _) => {
-                    stripe.bar(y, 252, Rgb565::new(4, 20, 24));
-                    stripe.label(y, s);
-                }
             }
         }
-        send(&stripe.bytes);
+        assert_eq!(rect.bar_damage(252, u32::MAX), None);
     }
-}
-#[test]
-fn pixels_and_input() {
-    let view = [
-        Widget::Progress(1, 2),
-        Widget::Button("Advance", 1),
-        Widget::Button("Reset", 2),
-    ];
-    assert_eq!(press(&view, 1), Some(2));
-    assert_eq!(press(&view, 2), None);
-    let mut rows = 0;
-    render(&view, |data| {
-        if rows == 12 {
-            assert_eq!(&data[282..284], &[7, 255]);
-            assert_ne!(&data[284..286], &[7, 255]);
-        }
-        rows += ROWS;
-    });
-    assert_eq!(rows, HEIGHT);
 }

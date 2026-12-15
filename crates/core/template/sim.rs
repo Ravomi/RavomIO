@@ -1,9 +1,10 @@
 use crate::model::Counter;
-use cpui::{App, Ui};
+use ravomio_host::OsFramebuffer;
+use ravomio_ui::{DisplaySink, FrameInput, IRect, StripBuffer, Style, Theme, Ui};
 use std::time::{Duration, Instant};
 
 pub struct Simulator {
-    counter: Counter,
+    pub counter: Counter,
     elapsed: Duration,
     last: Instant,
     speed: u32,
@@ -31,7 +32,7 @@ impl Simulator {
         }
     }
 
-    fn update(&mut self, now: Instant) {
+    pub fn update(&mut self, now: Instant) {
         let delta = now.saturating_duration_since(self.last);
         self.last = now;
         if self.running {
@@ -49,38 +50,29 @@ impl Simulator {
         self.elapsed = Duration::ZERO;
         self.counter.reset();
     }
-}
-
-impl App for Simulator {
-    fn ui(&mut self, ui: &mut Ui<'_>) {
-        self.update(Instant::now());
-        ui.column().w_fill().p(28).gap(16).children(|ui| {
-            ui.text(format_args!(
-                "RavomIO   /   Simulator   /   {}x",
-                self.speed
-            ))
-            .muted();
-            crate::desktop(ui, &mut self.counter);
-            ui.row().gap(10).children(|ui| {
-                if ui
-                    .button(if self.running { "Pause" } else { "Resume" })
-                    .primary()
-                    .clicked()
-                {
-                    self.running = !self.running;
-                }
-                if ui.button("Step +1s").clicked() {
-                    self.step();
-                }
-                if ui.button("Reset clock").clicked() {
-                    self.reset();
-                }
-            });
-            ui.text(format_args!("Virtual time: {} s", self.elapsed.as_secs()));
+    pub fn controls(&mut self, sink: &mut OsFramebuffer, input: FrameInput) {
+        let rect = IRect::new(0, 240, 284, 64);
+        let mut pixels = [Theme::DARK.surface.to_rgb565(); 284 * 64];
+        let mut canvas = StripBuffer::new(rect, &mut pixels).unwrap();
+        let mut ui = Ui::new(&mut canvas, rect, Theme::DARK, input.ui)
+            .with_focus(input.focus_index.wrapping_sub(2));
+        ui.label(&format!("Virtual time: {} s", self.elapsed.as_secs()));
+        ui.row(Style::row().gap(6).w(284).h(36), |ui| {
+            let style = Style::new().w(88).h(30);
+            if ui
+                .button(if self.running { "Pause" } else { "Resume" }, style)
+                .clicked()
+            {
+                self.running = !self.running;
+            }
+            if ui.button("Step +1s", style).clicked() {
+                self.step();
+            }
+            if ui.button("Reset clock", style).clicked() {
+                self.reset();
+            }
         });
-        if self.running {
-            ui.request_repaint();
-        }
+        sink.flush(rect, &pixels).unwrap();
     }
 }
 

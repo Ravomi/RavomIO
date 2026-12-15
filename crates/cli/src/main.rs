@@ -17,7 +17,7 @@ enum Action {
     #[command(visible_alias = "n")]
     New {
         path: PathBuf,
-        /// Include the CPUI desktop preview and shared counter model
+        /// Include the RavomIO desktop preview and shared counter model
         #[arg(long)]
         ui: bool,
         #[arg(long, default_value=BOARD)]
@@ -29,7 +29,7 @@ enum Action {
         #[arg(long, default_value=BOARD)]
         board: String,
     },
-    /// Open this project's CPUI desktop preview
+    /// Open this project's RavomIO desktop preview
     Preview,
     /// Simulate the application clock in a desktop window
     Sim {

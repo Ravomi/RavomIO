@@ -9,7 +9,7 @@ name = "dashboard-preview"
 path = "main.rs"
 
 [dependencies]
-ravomio-ui = { path = "../ui" }
-cpui = "=0.3.0"
+ravomio-ui = { path = "../runtime/crates/ui" }
+ravomio-host = { path = "../runtime/crates/host" }
 
 [workspace]

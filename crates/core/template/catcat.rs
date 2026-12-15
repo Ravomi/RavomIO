@@ -10,6 +10,27 @@ use esp_hal::{
     time::{Instant, Rate},
 };
 
+struct Panel<F>(F);
+
+impl<F: FnMut(&[u8])> ravomio_ui::DisplaySink<ravomio_ui::Rgb565> for Panel<F> {
+    type Error = core::convert::Infallible;
+
+    fn flush(
+        &mut self,
+        _: ravomio_ui::IRect,
+        pixels: &[ravomio_ui::Rgb565],
+    ) -> Result<(), Self::Error> {
+        let mut row = [0; 284 * 2];
+        for line in pixels.chunks_exact(284) {
+            for (dst, pixel) in row.chunks_exact_mut(2).zip(line) {
+                dst.copy_from_slice(&pixel.to_be_bytes());
+            }
+            (self.0)(&row);
+        }
+        Ok(())
+    }
+}
+
 pub fn run(p: esp_hal::peripherals::Peripherals) -> ! {
     let delay = Delay::new();
     let mut light = Output::new(p.GPIO8, Level::High, OutputConfig::default());
@@ -60,11 +81,8 @@ pub fn run(p: esp_hal::peripherals::Peripherals) -> ! {
         }
         for (i, key) in keys.iter().enumerate() {
             let down = key.is_low();
-            if down
-                && !held[i]
-                && let Some(action) = ravomio_ui::press(&view::dashboard(&counter), i)
-            {
-                view::apply(&mut counter, action);
+            if down && !held[i] {
+                view::apply(&mut counter, view::KEYS[i]);
                 tick = Instant::now();
                 dirty = true;
             }
@@ -76,7 +94,12 @@ pub fn run(p: esp_hal::peripherals::Peripherals) -> ! {
             send(false, &[0x2b]);
             send(true, &[0, 0, 0, 239]);
             send(false, &[0x2c]);
-            ravomio_ui::render(&view::dashboard(&counter), |bytes| send(true, bytes));
+            view::render(
+                &counter,
+                &mut Panel(|bytes: &[u8]| send(true, bytes)),
+                Default::default(),
+            )
+            .unwrap();
             if first {
                 send(false, &[0x29]);
                 delay.delay_millis(20);

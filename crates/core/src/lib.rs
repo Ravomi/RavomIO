@@ -53,7 +53,7 @@ pub fn scaffold(dir: &Path, board: String, init: bool, ui: bool) -> Result<()> {
     let mut manifest = include_str!("../template/manifest.toml").replace("@name@", name);
     if ui {
         manifest
-            .push_str("\n[dependencies.ravomio-ui]\npath = \"ui\"\n\n[dependencies.embedded-hal]\nversion = \"1\"\noptional = true\n\n[features]\ncatcat = [\"dep:embedded-hal\"]\n");
+            .push_str("exclude = [\"runtime\"]\n\n[dependencies.ravomio-ui]\npath = \"runtime/crates/ui\"\n\n[dependencies.embedded-hal]\nversion = \"1\"\noptional = true\n\n[features]\ncatcat = [\"dep:embedded-hal\"]\n");
     }
     let mut files: Vec<(&str, String)> = vec![
         ("mio.toml", config),
@@ -77,10 +77,16 @@ pub fn scaffold(dir: &Path, board: String, init: bool, ui: bool) -> Result<()> {
     ];
     if ui {
         fs::create_dir(dir.join("preview"))?;
-        fs::create_dir_all(dir.join("ui/src"))?;
+        let runtime: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/runtime.rs"));
+        for &(path, source) in runtime {
+            let dest = dir.join(path);
+            fs::create_dir_all(dest.parent().unwrap())?;
+            fs::write(dest, source)?;
+        }
+        let mut workspace: toml::Table = toml::from_str(include_str!("../../../Cargo.toml"))?;
+        workspace["workspace"]["members"] = toml::Value::try_from(["crates/*"])?;
         files.extend([
-            ("ui/Cargo.toml", include_str!("../../ui/Cargo.toml").into()),
-            ("ui/src/lib.rs", include_str!("../../ui/src/lib.rs").into()),
+            ("runtime/Cargo.toml", toml::to_string(&workspace)?),
             ("src/view.rs", include_str!("../template/view.rs").into()),
             (
                 "src/catcat.rs",

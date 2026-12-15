@@ -6,6 +6,42 @@ fn mio(dir: &Path) -> Command {
 }
 
 #[test]
+fn ui_project_includes_standalone_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(
+        mio(dir.path())
+            .args(["new", "dashboard", "--ui"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let root = dir.path().join("dashboard");
+    for path in [
+        "src/view.rs",
+        "preview/main.rs",
+        "runtime/crates/ui/NOTICE",
+        "runtime/crates/ui/LICENSE",
+        "runtime/crates/ui/src/lib.rs",
+        "runtime/crates/host/src/lib.rs",
+        "runtime/crates/hal/src/lib.rs",
+    ] {
+        assert!(root.join(path).is_file(), "missing {path}");
+    }
+    for subdir in [".", "preview", "runtime"] {
+        let result = Command::new("cargo")
+            .current_dir(root.join(subdir))
+            .args(["metadata", "--offline", "--no-deps", "--format-version=1"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}
+
+#[test]
 fn scaffold_preserves_existing_files() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path();

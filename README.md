@@ -38,14 +38,28 @@ cd hello
 cd "$(mktemp -d)"
 "$MIO" new dashboard --ui
 cd dashboard
-"$MIO" preview          # CPUI 手动交互
+"$MIO" preview          # 桌面窗口手动交互
 "$MIO" sim --speed 2    # 虚拟时钟，可暂停、单步和重置
 "$MIO" b --release --catcat  # 仅编译 CATCAT 屏端固件
 ```
 
-`src/view.rs` 声明标题、进度条和按钮，`src/model.rs` 保存状态。桌面由 `preview/` 的 CPUI 原生控件显示；固件使用随项目生成的 `ui/`（`ravomio-ui`，no_std），按 4 行一批输出 RGB565。屏端为固定单列，最多 5 项，ASCII 字体，不保证和桌面逐像素相同。`Reset` 重置应用，`Reset clock` 同时重置并暂停模拟时钟。
+`src/model.rs` 保存状态，`src/view.rs` 为桌面和 CATCAT 共用的 284×240 界面，按 4 行一批渲染 RGB565。生成的 `runtime/crates/` 包含 `ravomio-ui`（`no_std` 绘制和控件）、`ravomio-hal`（硬件接口）和 `ravomio-host`（桌面窗口与 Linux framebuffer）。桌面预览由 `preview/` 接入窗口，固件不依赖窗口系统。`Reset` 重置应用，`Reset clock` 同时重置并暂停模拟时钟。
 
 普通构建只输出串口。仅在确认 CATCAT 接线后使用 `mio run --release --catcat`（会覆盖设备）。ST7789 284×240，SPI Mode 3，GPIO7/6/4 为 SCK/MOSI/DC，GPIO8 低电平点亮背光，GPIO1/5 对应 Advance/Reset。驱动已经交叉链接，实际显示和按钮仍待实板验证。这是共享 UI 示例，不是 CATCAT 完整应用移植。
+
+## 独立示例
+
+在仓库根目录执行：
+
+```sh
+cargo run -p ravomio-host --example simulator
+cargo run -p ravomio-host --example designer
+bash crates/host/scripts/hot_reload.sh  # Linux，监听源码和 live_ui.cfg
+rustup target add thumbv8m.main-none-eabi
+(cd boards/stm32c532-oled && cargo build --release --locked)  # 只构建，不烧录
+```
+
+`boards/` 中的独立固件使用各自的 `.cargo/config.toml`，不是 `mio new` 可选的板卡。UI 移植来源和字体许可见 `crates/ui/NOTICE`、`LICENSE` 和 `font-licenses/`。
 
 ## 开发验证
 
