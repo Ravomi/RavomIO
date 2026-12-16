@@ -53,6 +53,16 @@
 - [ ] 仅在数据表明传输受限时试验 DMA 双缓冲，计算受限时再评估定点、SIMD 或 GPU。保留无 GPU 的 CPU 路径与像素回归测试。
 - [ ] 上板前核对设备与分区，保留可回退固件；不整片擦除。测试后恢复日常版，检查图库、设置、BLE、USB、实体键与灯。OTA 更新与回滚需要独立验收，不能由启动成功推断。
 
+#### G5 · 与 `cpui-embedded` 同源收敛与性能反哺
+
+当前 `crates/{ui,hal,host}` 源自相邻仓库 `../cpui-embedded` 的三包拆分副本（`ac84fe8`），两仓尚无 Cargo 依赖引用，且本仓已先行合入 `motion/raster.rs`（`40c2a60`）。以下优化在 `g0.rgb565` 逐字节像素回归与 G4 拆项计时保护下推进，验证有效后同步反哺 `cpui-embedded`：
+
+- [ ] 收敛单一演进源：明确以 `RavomIO/crates/{ui,hal,host}` 为主干单向回哺 `cpui-embedded`（或将 `cpui-embedded` 同步拆为 `ui`/`hal`/`host` 三包统一依赖），消除双份源码各自修改导致的分叉。
+- [ ] 分包编译优化基线：参考 `CATCAT` 已使用的全局 `opt-level = "s"` + `[profile.release.package.ravomio-ui] opt-level = 3`，实测将其加入 `mio new --ui` 模板（`crates/core/template/manifest.toml` 与 `crates/core/src/lib.rs`）前后的 ELF 体积增量与帧耗时变化，确认正收益后再默认启用。
+- [ ] RGB565 字形混色热路径（G4 计算受限时）：为 `StripBuffer<Rgb565>` 特化 `Canvas::blend_alpha_mask`，按字节解包 4-bpp/8-bpp 字形并复用 `mix_rgb565` 原地位掩码混色，消除 `&mut dyn Canvas` 逐像素 `blend_pixel` 动态分派与 `Rgb565 <-> Color` 往返转换；保持参考图与现有字形测试逐像素一致（或记录量化误差边界）。
+- [ ] 无 FPU 定点插值与单次布局（G4 计算受限时）：评估 `riscv32imc` 上 `Color::lerp` 与 `Animator` / `Easing` 的软浮点开销，按需提供整数/定点路径；配合 G2 将“每帧 60 条带重复跑完整布局与 `WrappedLineIter`”收敛为“每帧 1 次布局 + 按条带裁剪光栅化”。
+- [ ] ST7789 写屏批处理（G4 传输受限时）：对比 `ravomio_hal::St7789::flush` 当前 `[u8; 256]` 分段 `spi.write`（284×4 条带 `2,272 B` 切 9 次）与更大栈缓冲或原生大端像素视图单次写入的总线间隙损耗，再决定是否推进 `St7789Dma` 乒乓双缓冲。
+
 ## 本轮 9 项进度（[结果与复跑方法](bench/README.md)）
 
 - [x] #15 RavomIO 应用模拟器：`mio sim --speed 2`，暂停、单步、重置。
