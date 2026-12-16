@@ -387,7 +387,13 @@ pub extern "C" fn riscv_main() -> ! {
         qemu_exit(false);
     }
 
+    // QEMU virt, single hart: read the low word before formatting the report.
+    let instructions: u32;
+    unsafe { core::arch::asm!("rdinstret {}", out(reg) instructions, options(nostack)) };
     let mut report = FixedText::<192>::new();
+    report.push_str("instret=");
+    report.push_u32(instructions);
+    report.push_str(" ");
     report.push_str("[QEMU-RISCV32] PASS: ST7789 full=");
     report.push_u32(full_stats.bytes);
     report.push_str("B delta=");
