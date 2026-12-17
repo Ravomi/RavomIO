@@ -1,4 +1,5 @@
 mod terminal;
+mod timings;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use cargo_metadata::Message;
@@ -25,7 +26,7 @@ const AFTER_HELP: &str = "\
   构建与上板
     mio build               仅交叉编译并输出唯一固件路径（不写入设备）
     mio flash               编译固件并写入目标设备
-    mio run                 编译、写入设备，成功后进入串口监视
+    mio run [--timings]     编译、写入设备，成功后进入串口监视（可选分阶段计时）
     mio monitor             仅打开串口监视（不重新编译、不写入设备）
 
   排障与维护
@@ -92,7 +93,22 @@ enum Action {
     Flash(Upload),
     /// 编译、写入目标设备并进入串口监视
     #[command(visible_alias = "r")]
-    Run(Upload),
+    Run {
+        #[command(flatten)]
+        upload: Upload,
+        /// 输出分阶段构建、烧录与首条输出耗时报告
+        #[arg(long)]
+        timings: bool,
+        /// 等待首条应用输出的超时秒数（仅配合 --timings 使用）
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..))]
+        timings_timeout: u64,
+        /// 匹配首条应用输出的子串（默认匹配首条非引导/工具链日志行）
+        #[arg(long)]
+        expect: Option<String>,
+        /// 以带版本号的 JSON 文档输出计时报告（配合 --timings 使用）
+        #[arg(long)]
+        json: bool,
+    },
     /// 仅打开串口监视（不编译、不写入设备）
     #[command(visible_alias = "m")]
     Monitor {
@@ -313,6 +329,182 @@ fn upload(opts: Upload, monitor: bool) -> Result<()> {
             .arg(project.monitor_baud.to_string());
     }
     execute(cmd.arg(image))
+}
+
+fn emit_timings_report(report: &timings::RunTimingsReport, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(report)?);
+    } else {
+        print!("{}", timings::format_human_report(report));
+    }
+    Ok(())
+}
+
+fn run_with_timings(
+    opts: Upload,
+    timeout_secs: u64,
+    expect: Option<String>,
+    json: bool,
+) -> Result<()> {
+    use std::time::{Duration, Instant};
+
+    let total_start = Instant::now();
+    let profile = if opts.release { "release" } else { "dev" };
+
+    let cli_start = Instant::now();
+    let project = match load_project_guided() {
+        Ok(p) => p,
+        Err(err) => {
+            let cli_ms = cli_start.elapsed().as_millis() as u64;
+            let report = timings::build_report(timings::TimingsInput {
+                board: None,
+                target: TARGET,
+                profile,
+                catcat: opts.catcat,
+                total_ms: total_start.elapsed().as_millis() as u64,
+                cli_ms: Some(cli_ms),
+                cli_failed: true,
+                build_ms: None,
+                build_failed: false,
+                flash_ms: None,
+                flash_failed: false,
+                boot: timings::BootOutcome::Skipped,
+                error: Some(format!("{err:#}")),
+            });
+            emit_timings_report(&report, json)?;
+            if json {
+                bail!(SilentExit);
+            }
+            return Err(err);
+        }
+    };
+    let cli_ms = Some(cli_start.elapsed().as_millis() as u64);
+
+    let build_start = Instant::now();
+    let image = match build_firmware(opts.release, opts.catcat, !json) {
+        Ok(img) => img,
+        Err(err) => {
+            let build_ms = build_start.elapsed().as_millis() as u64;
+            let msg = err.message();
+            let report = timings::build_report(timings::TimingsInput {
+                board: Some(project.board),
+                target: TARGET,
+                profile,
+                catcat: opts.catcat,
+                total_ms: total_start.elapsed().as_millis() as u64,
+                cli_ms,
+                cli_failed: false,
+                build_ms: Some(build_ms),
+                build_failed: true,
+                flash_ms: None,
+                flash_failed: false,
+                boot: timings::BootOutcome::Skipped,
+                error: Some(msg.clone()),
+            });
+            emit_timings_report(&report, json)?;
+            if json {
+                bail!(SilentExit);
+            }
+            bail!("{msg}");
+        }
+    };
+    let build_ms = Some(build_start.elapsed().as_millis() as u64);
+
+    let flash_start = Instant::now();
+    let mut flash_cmd = device("flash", opts.port.clone());
+    flash_cmd.arg(&image);
+    let flash_res = if json {
+        flash_cmd
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .with_context(|| format!("无法启动外部命令 {flash_cmd:?}"))
+            .and_then(|o| {
+                if o.status.success() {
+                    Ok(())
+                } else {
+                    let tail = String::from_utf8_lossy(&o.stderr).trim().to_owned();
+                    if tail.is_empty() {
+                        bail!("espflash 烧录失败（{}）", o.status);
+                    }
+                    bail!("espflash 烧录失败（{}）：{tail}", o.status);
+                }
+            })
+    } else {
+        execute(&mut flash_cmd)
+    };
+    let flash_ms = Some(flash_start.elapsed().as_millis() as u64);
+    if let Err(err) = flash_res {
+        let report = timings::build_report(timings::TimingsInput {
+            board: Some(project.board),
+            target: TARGET,
+            profile,
+            catcat: opts.catcat,
+            total_ms: total_start.elapsed().as_millis() as u64,
+            cli_ms,
+            cli_failed: false,
+            build_ms,
+            build_failed: false,
+            flash_ms,
+            flash_failed: true,
+            boot: timings::BootOutcome::Skipped,
+            error: Some(format!("{err:#}")),
+        });
+        emit_timings_report(&report, json)?;
+        if json {
+            bail!(SilentExit);
+        }
+        return Err(err);
+    }
+
+    let mut monitor_cmd = device("monitor", opts.port);
+    monitor_cmd
+        .arg("--monitor-baud")
+        .arg(project.monitor_baud.to_string());
+    let boot = timings::wait_for_first_output(
+        &mut monitor_cmd,
+        Duration::from_secs(timeout_secs),
+        expect.as_deref(),
+        !json,
+    );
+
+    let boot_err = match &boot {
+        timings::BootOutcome::Matched { .. } => None,
+        timings::BootOutcome::Timeout { timeout_secs } => Some(format!(
+            "等待首条应用输出超时（{timeout_secs}s），已标记为 timeout（不补零）"
+        )),
+        timings::BootOutcome::Unmeasured { reason } => Some(reason.clone()),
+        timings::BootOutcome::Skipped => Some("未启动串口监视".into()),
+    };
+
+    let report = timings::build_report(timings::TimingsInput {
+        board: Some(project.board),
+        target: TARGET,
+        profile,
+        catcat: opts.catcat,
+        total_ms: total_start.elapsed().as_millis() as u64,
+        cli_ms,
+        cli_failed: false,
+        build_ms,
+        build_failed: false,
+        flash_ms,
+        flash_failed: false,
+        boot,
+        error: boot_err.clone(),
+    });
+    emit_timings_report(&report, json)?;
+
+    if let Some(msg) = boot_err {
+        if json {
+            bail!(SilentExit);
+        }
+        return Err(anyhow!(GuidedError {
+            summary: msg,
+            details: vec!["请检查串口连接、波特率或使用 `--expect` / `--timings-timeout` 调整检测条件。".into()],
+            hint: None,
+        }));
+    }
+    Ok(())
 }
 
 fn run_doctor(json: bool) -> Result<()> {
@@ -687,7 +879,20 @@ fn run_cli() -> Result<()> {
             json,
         } => run_build(release, catcat, json),
         Action::Flash(opts) => upload(opts, false),
-        Action::Run(opts) => upload(opts, true),
+        Action::Run {
+            upload: opts,
+            timings: use_timings,
+            timings_timeout,
+            expect,
+            json,
+        } => {
+            if use_timings {
+                run_with_timings(opts, timings_timeout, expect, json)
+            } else {
+                ensure!(!json, "`--json` 需配合 `--timings` 使用");
+                upload(opts, true)
+            }
+        }
         Action::Monitor { port, baud } => {
             let project = load_project_guided()?;
             execute(

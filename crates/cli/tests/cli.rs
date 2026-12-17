@@ -506,3 +506,159 @@ mod pty_tests {
         assert!(!dumb_dir.path().join("dumb_serial/preview").exists());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn run_timings_reports_phased_durations_and_merged_stages() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let bin_dir = d.path().join("fakebin");
+    fs::create_dir(&bin_dir).unwrap();
+
+    assert!(mio(d.path()).args(["new", "app"]).status().unwrap().success());
+    let proj = d.path().join("app");
+    let fake_elf = proj.join("target-elf-bin");
+    fs::write(&fake_elf, b"\x7fELF").unwrap();
+
+    let cargo_script = format!(
+        "#!/bin/sh\nprintf '%s\\n' '{{\"reason\":\"compiler-artifact\",\"package_id\":\"app 0.1.0\",\"manifest_path\":\"/tmp/Cargo.toml\",\"target\":{{\"kind\":[\"bin\"],\"crate_types\":[\"bin\"],\"name\":\"app\",\"src_path\":\"/tmp/main.rs\",\"edition\":\"2024\",\"doc\":true,\"doctest\":false,\"test\":true}},\"profile\":{{\"opt_level\":\"0\",\"debuginfo\":2,\"debug_assertions\":true,\"overflow_checks\":true,\"test\":false}},\"features\":[],\"filenames\":[\"{elf}\"],\"executable\":\"{elf}\",\"fresh\":false}}'\n",
+        elf = fake_elf.display()
+    );
+    let espflash_script = "\
+#!/bin/sh
+if [ \"$1\" = \"flash\" ]; then
+  echo 'Flashing image...'
+  exit 0
+fi
+if [ \"$1\" = \"monitor\" ]; then
+  echo 'Serial port: /dev/ttyUSB0'
+  echo 'ESP-ROM:esp32c3-api1-20210207'
+  echo 'rst:0x15 (USB_UART_CHIP_RESET),boot:0x8'
+  echo 'Hello from RavomIO!'
+  sleep 5
+  exit 0
+fi
+exit 1
+";
+    for (name, script) in [("cargo", cargo_script.as_str()), ("espflash", espflash_script)] {
+        let p = bin_dir.join(name);
+        fs::write(&p, script).unwrap();
+        fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let human = mio(&proj)
+        .env("PATH", format!("{}:/bin:/usr/bin", bin_dir.display()))
+        .args(["run", "--timings"])
+        .output()
+        .unwrap();
+    assert!(
+        human.status.success(),
+        "human --timings failed: {}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let human_out = String::from_utf8_lossy(&human.stdout);
+    for expected in [
+        "mio run --timings 报告",
+        "(cli):",
+        "(build):",
+        "(link): merged -> build",
+        "(package): merged -> flash",
+        "(flash):",
+        "(boot_to_first_output):",
+        "Hello from RavomIO!",
+    ] {
+        assert!(
+            human_out.contains(expected),
+            "missing `{expected}` in:\n{human_out}"
+        );
+    }
+
+    let json_out = mio(&proj)
+        .env("PATH", format!("{}:/bin:/usr/bin", bin_dir.display()))
+        .args(["run", "--timings", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        json_out.status.success(),
+        "json --timings failed: {}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let val: serde_json::Value =
+        serde_json::from_slice(&json_out.stdout).expect("run --timings --json must emit valid JSON");
+    assert_eq!(val["schema_version"], 1);
+    assert_eq!(val["command"], "run");
+    assert_eq!(val["status"], "ok");
+    assert_eq!(val["first_output_line"], "Hello from RavomIO!");
+
+    let phases = val["phases"].as_array().unwrap();
+    let find_phase = |name: &str| {
+        phases
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap_or_else(|| panic!("missing phase {name}"))
+    };
+    assert_eq!(find_phase("build")["status"], "measured");
+    assert_eq!(find_phase("link")["status"], "merged");
+    assert_eq!(find_phase("link")["merged_into"], "build");
+    assert!(find_phase("link").get("duration_ms").is_none());
+    assert_eq!(find_phase("package")["status"], "merged");
+    assert_eq!(find_phase("package")["merged_into"], "flash");
+    assert!(find_phase("package").get("duration_ms").is_none());
+    assert_eq!(find_phase("flash")["status"], "measured");
+    assert_eq!(find_phase("boot_to_first_output")["status"], "measured");
+}
+
+#[cfg(unix)]
+#[test]
+fn run_timings_timeout_reports_timeout_without_zero_padding() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let bin_dir = d.path().join("fakebin");
+    fs::create_dir(&bin_dir).unwrap();
+
+    assert!(mio(d.path()).args(["new", "app"]).status().unwrap().success());
+    let proj = d.path().join("app");
+    let fake_elf = proj.join("target-elf-bin");
+    fs::write(&fake_elf, b"\x7fELF").unwrap();
+
+    let cargo_script = format!(
+        "#!/bin/sh\nprintf '%s\\n' '{{\"reason\":\"compiler-artifact\",\"package_id\":\"app 0.1.0\",\"manifest_path\":\"/tmp/Cargo.toml\",\"target\":{{\"kind\":[\"bin\"],\"crate_types\":[\"bin\"],\"name\":\"app\",\"src_path\":\"/tmp/main.rs\",\"edition\":\"2024\",\"doc\":true,\"doctest\":false,\"test\":true}},\"profile\":{{\"opt_level\":\"0\",\"debuginfo\":2,\"debug_assertions\":true,\"overflow_checks\":true,\"test\":false}},\"features\":[],\"filenames\":[\"{elf}\"],\"executable\":\"{elf}\",\"fresh\":false}}'\n",
+        elf = fake_elf.display()
+    );
+    let espflash_script = "\
+#!/bin/sh
+if [ \"$1\" = \"flash\" ]; then
+  exit 0
+fi
+if [ \"$1\" = \"monitor\" ]; then
+  echo 'Serial port: /dev/ttyUSB0'
+  echo 'ESP-ROM:esp32c3-api1-20210207'
+  sleep 5
+  exit 0
+fi
+exit 1
+";
+    for (name, script) in [("cargo", cargo_script.as_str()), ("espflash", espflash_script)] {
+        let p = bin_dir.join(name);
+        fs::write(&p, script).unwrap();
+        fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let out = mio(&proj)
+        .env("PATH", format!("{}:/bin:/usr/bin", bin_dir.display()))
+        .args(["run", "--timings", "--timings-timeout", "1", "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let val: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("timeout --timings --json must emit valid JSON");
+    assert_eq!(val["status"], "timeout");
+    let boot = val["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "boot_to_first_output")
+        .unwrap();
+    assert_eq!(boot["status"], "timeout");
+    assert!(boot.get("duration_ms").is_none());
+}
