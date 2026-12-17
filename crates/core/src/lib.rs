@@ -23,37 +23,72 @@ impl Project {
     }
 }
 
-pub fn scaffold(dir: &Path, board: String, init: bool, ui: bool) -> Result<()> {
-    ensure!(board == BOARD, "Only {BOARD} is supported");
+pub fn validate_scaffold_target(dir: &Path, board: &str, init: bool) -> Result<String> {
+    ensure!(
+        board == BOARD,
+        "不支持开发板 `{board}`（当前仅支持 `{BOARD}`）"
+    );
     let name = dir
         .file_name()
         .and_then(|n| n.to_str())
-        .context("Expected project directory name")?;
+        .context("需要有效的项目目录名称")?;
     ensure!(
         name.starts_with(|c: char| c.is_ascii_alphabetic())
             && name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-        "Use an ASCII project name starting with a letter"
+        "项目目录名 `{name}` 需以英文字母开头，且仅包含 ASCII 字母、数字、`-` 或 `_`"
     );
+    if init {
+        ensure!(
+            fs::read_dir(dir)?.next().is_none(),
+            "当前目录 {} 非空；`mio init` 仅允许空目录（已有文件未修改）",
+            dir.display()
+        );
+    } else {
+        ensure!(
+            !dir.exists(),
+            "目标路径 {} 已存在（已有文件未修改）",
+            dir.display()
+        );
+        if let Some(parent) = dir.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            ensure!(
+                parent.is_dir(),
+                "父目录 {} 不存在",
+                parent.display()
+            );
+        }
+    }
+    Ok(name.to_owned())
+}
+
+pub fn scaffold(dir: &Path, board: String, init: bool, ui: bool) -> Result<()> {
+    let name = validate_scaffold_target(dir, &board, init)?;
     let config = toml::to_string(&Project {
         board,
         monitor_baud: 115200,
     })?;
-    if init {
-        ensure!(
-            fs::read_dir(dir)?.next().is_none(),
-            "init requires an empty directory"
-        );
-    } else {
-        fs::create_dir(dir).context("Cannot create project; destination must not exist")?;
+    if !init {
+        fs::create_dir(dir)
+            .with_context(|| format!("无法创建项目目录 {}；目标路径必须不存在", dir.display()))?;
     }
+    write_scaffold_files(dir, &name, config, ui).with_context(|| {
+        format!(
+            "写入工程中断，残留路径：{}（未自动删除任何目录，请检查后处理）",
+            dir.display()
+        )
+    })
+}
+
+fn write_scaffold_files(dir: &Path, name: &str, config: String, ui: bool) -> Result<()> {
     fs::create_dir(dir.join("src"))?;
     fs::create_dir(dir.join(".cargo"))?;
     let mut manifest = include_str!("../template/manifest.toml").replace("@name@", name);
     if ui {
         manifest
-            .push_str("\n[dependencies.ravomio-ui]\npath = \"ui\"\n\n[dependencies.embedded-hal]\nversion = \"1\"\noptional = true\n\n[features]\ncatcat = [\"dep:embedded-hal\"]\n");
+            .push_str("exclude = [\"runtime\"]\n\n[dependencies.ravomio-ui]\npath = \"runtime/crates/ui\"\n\n[dependencies.embedded-hal]\nversion = \"1\"\noptional = true\n\n[features]\ncatcat = [\"dep:embedded-hal\"]\n");
     }
     let mut files: Vec<(&str, String)> = vec![
         ("mio.toml", config),
@@ -77,10 +112,16 @@ pub fn scaffold(dir: &Path, board: String, init: bool, ui: bool) -> Result<()> {
     ];
     if ui {
         fs::create_dir(dir.join("preview"))?;
-        fs::create_dir_all(dir.join("ui/src"))?;
+        let runtime: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/runtime.rs"));
+        for &(path, source) in runtime {
+            let dest = dir.join(path);
+            fs::create_dir_all(dest.parent().unwrap())?;
+            fs::write(dest, source)?;
+        }
+        let mut workspace: toml::Table = toml::from_str(include_str!("../../../Cargo.toml"))?;
+        workspace["workspace"]["members"] = toml::Value::try_from(["crates/*"])?;
         files.extend([
-            ("ui/Cargo.toml", include_str!("../../ui/Cargo.toml").into()),
-            ("ui/src/lib.rs", include_str!("../../ui/src/lib.rs").into()),
+            ("runtime/Cargo.toml", toml::to_string(&workspace)?),
             ("src/view.rs", include_str!("../template/view.rs").into()),
             (
                 "src/catcat.rs",

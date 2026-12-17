@@ -1,1 +1,2 @@
-/target/
+target/
+/crates/host/examples/generated_ui.rs

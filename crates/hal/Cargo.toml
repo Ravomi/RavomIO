@@ -1,0 +1,16 @@
+[package]
+name = "ravomio-hal"
+description = "embedded-hal 1.0 display, bus and input drivers for ravomio-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+defmt = ["dep:defmt", "ravomio-ui/defmt"]
+
+[dependencies]
+ravomio-ui.workspace = true
+embedded-hal.workspace = true
+defmt = { workspace = true, optional = true }

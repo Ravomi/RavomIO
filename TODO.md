@@ -1,42 +1,47 @@
-# RavomIO TODO
+# RavomIO 路线图索引
 
-## 本轮 9 项进度（[结果与复跑方法](bench/README.md)）
+具体可认领任务与缺陷统一在 **GitHub Issues** 中跟踪（`gh issue list`）；长期架构与验收规格见 [PRD.md](PRD.md)。本文件仅保留已完成基线索引、Issue 映射与暂未建单的远期候选项。
 
-- [x] #15 CPUI 应用模拟器：`mio sim --speed 2`，暂停、单步、重置。
-- [x] #7 四组 HAL、引导库和串口配置交叉链接；不代表实测 UART。
-- [x] #8 跨工程共享 Cargo 产物，校验编辑失效与干净重建的 ELF 哈希。
-- [x] #9 分析 Cargo 任务解锁链，比较默认并行与 `-j4`。
-- [x] #10 测量 CLI 启动和模拟预构建成本，暂不默认启用常驻服务。
-- [x] #11 对比增量开关，检查常量变更与无修改重建。
-- [ ] #5 同板对照 Cargo + espflash 与 mio 的完整流程。
-- [ ] #6 编辑至实板首条有效输出计时及重编译归因。
-- [ ] #14 CATCAT ST7789（284×240、无片选 SPI Mode 3）渲染适配及实屏对照。
+## 已完成基线
 
-以下是长期目标；本地实验不等于生产功能。
+- **G0 软件验证与参考图**：`../CATCAT` 预览测试 5/5、7/7 与 release 固件链接通过（见 [bench/G0-wayamac.md](bench/G0-wayamac.md)）。
+- **G1 渲染与动效抽取**：`crates/{ui,hal,host}` 拆分完成，RGB565 插值与圆环差分已提取至 `ravomio-ui`；UI 38/38、preview 7/7、RISC-V check 与 release 链接通过（见 [bench/G0-wayamac.md](bench/G0-wayamac.md)）。
+- **共享 UI 脚手架**：`mio new dashboard --ui`、`mio preview`、`mio sim --speed 2`（暂停/单步/重置）已可用。
+- **本地工具链实验**（见 [bench/README.md](bench/README.md)）：
+  - 四组 HAL / bootloader / 串口配置交叉链接（`bench/compat.sh`）
+  - 跨工程共享 Cargo 产物与 ELF 哈希校验（`bench/cache.sh`）
+  - Cargo 任务解锁链分析（`bench/chain.py`）
+  - CLI 启动与模拟预构建延迟测量（`bench/loop.py`）
+  - `CARGO_INCREMENTAL=0/1` 对比（`bench/incremental.py`）
 
-## P0 · 验证项目价值
+## 已迁移至 GitHub Issues 的任务
 
-- [ ] 同一块 ESP32-C3、同一份固件、相同工具链与缓存条件，对比 `mio` 和 Cargo + espflash。记录首次配置步骤、故障恢复时间、从编辑到实板首条正确输出的耗时。若没有明显收益，优先解决用户痛点，不扩建工具链。
-- [ ] 建立模板兼容测试：验证 HAL 版本、链接脚本、芯片目标和串口输出方式。保留已验证的 esp-hal 1.0.0 + USB Serial/JTAG 基线，单独验证 1.3 的链接方案和 UART 输出。
+### 图形框架（G 线）
 
-## P1 · 官方 UI/UX
+| 阶段 | Issue | 说明 |
+| --- | --- | --- |
+| G0 | [#1](../../issues/1) | 补测 ESP32-C3 实板 USB 与实体键切页耗时基线 |
+| G1 | [#5](../../issues/5) | 实现按时间推进的可中断转场（慢帧补绘与输入不阻塞） |
+| G1 | [#6](../../issues/6) | 整理 CPUI 图标预栅格化与字体子集可复现资源流程 |
+| G1 | [#7](../../issues/7) | 用 CATCAT 与第二个分辨率示例共用 `crates/ui` API 并清理重复代码 |
+| G2 | [#8](../../issues/8) | 实现声明式约束/行列布局与稳定控件 ID（自动脏边界失效） |
+| G2 | [#9](../../issues/9) | 统一 Canvas 路径、填充、描边、裁剪与二维变换 |
+| G3 | [#10](../../issues/10) | 实现 feature 隔离的透视卡片与 96x96 局部视口 3D 网格示例 |
+| G4 | [#11](../../issues/11) | 建立 ESP32-C3 分项性能基准与 LVGL/Slint 对照记录 |
 
-**选型：[CPUI](https://github.com/DEEIX-AI/cpui)（Apache-2.0）作为 RavomIO 官方桌面 UI/UX 框架。** 用于桌面工具和嵌入式界面预览。上游面向桌面，CPU 软件渲染不代表支持 MCU 裸机。CLI 和固件不依赖桌面窗口系统。
+### 工具链与实板验证（P 线）
 
-- [x] `mio new dashboard --ui` → `cd dashboard` → `mio preview`：CPUI 计数器、按钮和进度条。桌面与固件共享 `src/model.rs`；桌面用按钮，C3 固件按秒计数并输出到 USB 串口，尚未接屏。
-- [ ] 确定 C3 外接显示屏、分辨率、总线及输入设备；评估 CPUI 的布局、控件和绘制逻辑能否抽取为 `no_std` 子集。若不能，保留共享状态与交互规范，单独实现屏端绘制。
-- [ ] 用相同输入序列验证桌面和实板的计数、进度及布局；记录固件大小、峰值 RAM、局部刷新耗时和空闲重绘次数。
+| 优先级 | Issue | 说明 |
+| --- | --- | --- |
+| P0 | [#2](../../issues/2) | 同板对照 `Cargo + espflash` 与 `mio` 流程并测量编辑到首条输出耗时 |
+| P0 | [#3](../../issues/3) | 建立 HAL 模板兼容测试（`esp-hal` 1.0.0 USB Serial/JTAG 与 1.3 UART） |
+| P1 | [#4](../../issues/4) | CATCAT ST7789（284x240 无片选 SPI Mode 3）实屏渲染适配与跨端对齐 |
+| P1 | [#12](../../issues/12) | 实现 `mio run --timings` 分阶段构建与烧录计时 |
+| P1 | [#13](../../issues/13) | 实现 `mio explain` 重编译原因诊断与基准测量 |
 
-## P1 · 先测量，再优化
+## 暂未建单的远期候选项
 
-参考 [justrust 工具链设计](https://github.com/1jehuang/justrust/blob/HEAD/docs/toolchain.md) 与 [实验记录](https://github.com/1jehuang/justrust/blob/HEAD/FINDINGS.md)。以下为待实现项，不是现有命令。
+以下条目需在 G4 / P1 数据确认存在明确收益后再拆分为 GitHub Issues：
 
-- [ ] `mio run --timings`：记录构建、链接、打包、烧录、启动到首条预期输出的时间；无法独立测量的阶段标注为合并计时。
-- [ ] `mio explain`：解释重编译原因。分别测冷构建、无改动、函数体修改、接口修改、依赖或链接配置变更、切换板卡与 profile。固定输入多次测量，报告中位数、尾延迟及失败次数，不把 Cargo 热缓存收益算成 mio 加速。
-
-## P2 · 仅在基准显示瓶颈时推进
-
-- [ ] 试验跨项目内容寻址缓存。区分 host 和 target；纳入编译器、源码、依赖、features、编译参数、构建脚本输入、环境与链接布局。输入不明确则重建，验证命中结果与干净构建一致。
-- [ ] 用构建任务图分析关键路径，评估并行调度；烧录、复位和监视不可按缓存命中跳过。
-- [ ] 对比常驻调度器、后台预构建与普通 CLI 的等待时间、内存和空闲 CPU；不要把调度器常驻当成 rustc 常驻。
-- [ ] 研究 rustc 查询失效、代码生成单元和链接复用。用泛型、内联、宏和常量变更做回归测试，不凭函数签名跳过编译。未证明收益前不维护编译器分支。
+- **G5 · 与 `cpui-embedded` 同源收敛与性能反哺**：收敛单一演进源（`RavomIO/crates/{ui,hal,host}`）、评估 `ravomio-ui` 分包 `opt-level = 3`、`StripBuffer<Rgb565>` 字形混色特化、无 FPU 定点插值与单次布局、ST7789 写屏批处理（见 [bench/G5-rv32.md](bench/G5-rv32.md)）。
+- **P2 · 仅在基准显示瓶颈时推进**：跨项目内容寻址缓存、基于任务图的并行调度、常驻调度器/预构建对比、`rustc` 查询失效与代码生成复用。

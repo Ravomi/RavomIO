@@ -1,7 +1,15 @@
 [package]
 name = "ravomio-ui"
-version = "0.1.0"
-edition = "2024"
+description = "no_std, allocation-free immediate-mode UI with animation for MCUs and desktop hosts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+defmt = ["dep:defmt"]
 
 [dependencies]
-embedded-graphics = "0.8.1"
+libm.workspace = true
+defmt = { workspace = true, optional = true }

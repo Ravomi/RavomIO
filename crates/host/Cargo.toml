@@ -1,0 +1,16 @@
+[package]
+name = "ravomio-host"
+description = "Desktop window and Linux framebuffer hosts for ravomio-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ravomio-ui.workspace = true
+winit = "0.30.13"
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+
+[dev-dependencies]
+ravomio-hal.workspace = true

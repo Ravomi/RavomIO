@@ -1,0 +1,15 @@
+[package]
+name = "ravomio-fontconv"
+description = "Offline TTF/OTF/TTC to no_std 1/2/4/8-bpp PackedFont converter for ravomio-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "fontconv"
+path = "src/main.rs"
+
+[dependencies]
+ab_glyph = "0.2"
+ttf-parser = "0.25"
