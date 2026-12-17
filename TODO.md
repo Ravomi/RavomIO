@@ -1,105 +1,47 @@
-# RavomIO TODO
+# RavomIO 路线图索引
 
-## 图形框架目标（基于 CPUI）
+具体可认领任务与缺陷统一在 **GitHub Issues** 中跟踪（`gh issue list`）；长期架构与验收规格见 [PRD.md](PRD.md)。本文件仅保留已完成基线索引、Issue 映射与暂未建单的远期候选项。
 
-目标是在没有 GPU 的 MCU 上，用同一套 Rust 接口组合 2D 界面、动画与轻量 3D。以下是设计目标，不代表已实现或达到参考框架的性能。
+## 已完成基线
 
-| 能力 | 目标 | 验证场景 |
+- **G0 软件验证与参考图**：`../CATCAT` 预览测试 5/5、7/7 与 release 固件链接通过（见 [bench/G0-wayamac.md](bench/G0-wayamac.md)）。
+- **G1 渲染与动效抽取**：`crates/{ui,hal,host}` 拆分完成，RGB565 插值与圆环差分已提取至 `ravomio-ui`；UI 38/38、preview 7/7、RISC-V check 与 release 链接通过（见 [bench/G0-wayamac.md](bench/G0-wayamac.md)）。
+- **共享 UI 脚手架**：`mio new dashboard --ui`、`mio preview`、`mio sim --speed 2`（暂停/单步/重置）已可用。
+- **本地工具链实验**（见 [bench/README.md](bench/README.md)）：
+  - 四组 HAL / bootloader / 串口配置交叉链接（`bench/compat.sh`）
+  - 跨工程共享 Cargo 产物与 ELF 哈希校验（`bench/cache.sh`）
+  - Cargo 任务解锁链分析（`bench/chain.py`）
+  - CLI 启动与模拟预构建延迟测量（`bench/loop.py`）
+  - `CARGO_INCREMENTAL=0/1` 对比（`bench/incremental.py`）
+
+## 已迁移至 GitHub Issues 的任务
+
+### 图形框架（G 线）
+
+| 阶段 | Issue | 说明 |
 | --- | --- | --- |
-| 2D UI | 参考 LVGL 的控件、输入与局部刷新 | CATCAT 四页、实体按键与动态图纸 |
-| 声明式布局 | 参考 Slint 的布局和状态绑定 | 状态改变时更新对应控件，无须手写每个脏矩形 |
-| 动画与交互 | 参考 Flutter 的时间驱动动画和可中断交互 | 连续按键时从当前画面平滑转向新目标 |
-| 矢量图形 | 轻量 Canvas | 路径、填充、描边、裁剪与图标 |
-| 3D UI | 原生透视变换 | 同一个 2D 卡片可透视翻转，文字和图像随之变换 |
-| 3D 模型 | 轻量软件光栅化 | 旋转彩色立方体、近面裁剪与遮挡测试 |
-| 运行环境 | Rust `no_std` | 核心与可选 3D 模块均能交叉编译至 ESP32-C3 |
-| 硬件要求 | 无 GPU 可用 | 以 CATCAT CPU 软件路径验收，硬件加速可选 |
+| G0 | [#1](../../issues/1) | 补测 ESP32-C3 实板 USB 与实体键切页耗时基线 |
+| G1 | [#5](../../issues/5) | 实现按时间推进的可中断转场（慢帧补绘与输入不阻塞） |
+| G1 | [#6](../../issues/6) | 整理 CPUI 图标预栅格化与字体子集可复现资源流程 |
+| G1 | [#7](../../issues/7) | 用 CATCAT 与第二个分辨率示例共用 `crates/ui` API 并清理重复代码 |
+| G2 | [#8](../../issues/8) | 实现声明式约束/行列布局与稳定控件 ID（自动脏边界失效） |
+| G2 | [#9](../../issues/9) | 统一 Canvas 路径、填充、描边、裁剪与二维变换 |
+| G3 | [#10](../../issues/10) | 实现 feature 隔离的透视卡片与 96x96 局部视口 3D 网格示例 |
+| G4 | [#11](../../issues/11) | 建立 ESP32-C3 分项性能基准与 LVGL/Slint 对照记录 |
 
-### 图形路线图与交接（按依赖推进）
+### 工具链与实板验证（P 线）
 
-**wayamac：G0 软件验证与 G1 首项通过；实板待测，下一项为 G1 可中断转场。** 相邻目录 `../CATCAT` 是已上板的原生应用，不是 Dashboard 模板。`src/native.rs`、`src/keyframes.rs`、`src/reveal.rs` 中的业务布局与时序策略仍属于应用层；共享像素动效见 `ravomio_ui::motion`。下列 G 编号独立于后面的工具链 P 优先级。
+| 优先级 | Issue | 说明 |
+| --- | --- | --- |
+| P0 | [#2](../../issues/2) | 同板对照 `Cargo + espflash` 与 `mio` 流程并测量编辑到首条输出耗时 |
+| P0 | [#3](../../issues/3) | 建立 HAL 模板兼容测试（`esp-hal` 1.0.0 USB Serial/JTAG 与 1.3 UART） |
+| P1 | [#4](../../issues/4) | CATCAT ST7789（284x240 无片选 SPI Mode 3）实屏渲染适配与跨端对齐 |
+| P1 | [#12](../../issues/12) | 实现 `mio run --timings` 分阶段构建与烧录计时 |
+| P1 | [#13](../../issues/13) | 实现 `mio explain` 重编译原因诊断与基准测量 |
 
-#### G0 · 固化可复现基线
+## 暂未建单的远期候选项
 
-- [x] [wayamac 初测 5/5，固件链接通过](bench/G0-wayamac.md)。在 `../CATCAT/tools/preview` 执行 `cargo test --locked --target "$(rustc -vV | awk '/^host:/ {print $2}')"`；显式指定桌面 target，避免继承固件配置。在 `../CATCAT` 执行 `cargo build --release --locked`。先检查本机 Rust 是否安装 `riscv32imc-unknown-none-elf`，不假定 Mac 已配好工具链。
-- [x] wayamac 7/7（同步转场中途事件模拟排队，返回后应用；实时中断见 G1）。为四页固定测试图纸和输入序列，保存 RGB565 参考图。覆盖双 100%、中文长名、断连、低电、四键同时按下、快速反转、切页中途改状态。验证局部绘制与整页结果一致；四键保持 26×22，圆心与绘制共用坐标。
-- [ ] wayamac 未发现板卡串口，USB 与实体键待测。记录当前实板基线：ESP32-C3、284×240、SPI Mode 3 40 MHz。最近日常版首帧约 70 ms；此前同路径 USB 切页典型约 164–198 ms，非面板刷新率。用 `bench_navigation.py` 重测，另测实体键路径（USB 从屏幕中心，实体键从按键中心）。
+以下条目需在 G4 / P1 数据确认存在明确收益后再拆分为 GitHub Issues：
 
-#### G1 · 抽离可复用的渲染与动效
-
-- [x] [wayamac：UI 38/38、preview 7/7、RISC-V check 和 release 链接通过](bench/G0-wayamac.md)。先将 `keyframes.rs` 的 RGB565 插值、可逆状态和 `reveal.rs` 的圆环差分提取到 `crates/ui`，复用现有 `motion`、`damage`、`surface`。由调用方传入矩形、圆心、时钟和缓存预算；业务图纸、按键映射、BLE 与 SPI 初始化留在应用或 HAL。
-- [ ] 把同步遍历全部圆环改为按时间推进的可中断转场，慢帧直接补绘跨过的区域。半径单调增加，弹性反馈留给控件；切换时继续轮询输入与通信。测试暂停、丢帧、连续反向、取消、零时长和最后一帧无残影。
-- [ ] 将 CPUI 图标预栅格化和字体子集生成整理为可复现资源流程，保留许可与来源。验证缓存不足时走低内存路径，空闲时无重绘，稳定动画循环不反复分配。
-- [ ] 用 CATCAT 和第二个不同分辨率的示例共用上述 API，删除已被替代的应用层重复代码。合入条件：G0 参考图与交互测试通过，公开 RAM、固件大小和延迟变化。
-
-#### G2 · 声明式 UI 与矢量画布
-
-- [ ] 在现有布局之上实现约束、行列、间距、对齐与稳定控件 ID；先迁移状态栏和按键区，再迁移图纸卡片。状态变化自动失效旧、新边界；覆盖文字溢出、焦点、按下与释放。
-- [ ] 统一路径、填充、描边、裁剪和二维变换。用跨条带的圆弧、嵌套裁剪、透明文字验证一致性；桌面预览与 MCU 共享同一视图代码。
-
-#### G3 · 可选 3D UI 与模型
-
-先实现透视卡片，再实现网格。两者共享投影、裁剪和三角形插值；独立模块或 feature 隔离，不让纯 2D 应用支付 3D 成本。
-
-- [ ] 用同一张带文字和图像的卡片验证旋转、透视校正、背面处理及逆变换命中测试；覆盖接近侧面和跨近裁剪面的情况。
-
-- [ ] 在独立示例中复用 `Canvas`、`StripBuffer`、`DisplaySink`，先实现 96×96 局部视口的投影和三角形绘制。关闭 3D 时不引入深度缓冲或相关运行开销。
-- [ ] 桌面测试近面裁剪、三角形共享边、遮挡与分条绘制一致性；同一示例在 CATCAT 上通过实体键控制旋转，不替换日常应用。
-#### G4 · 性能对照与可选加速（从 G0 起持续记录）
-
-- [ ] 同一 ESP32-C3、40 MHz SPI、RGB565 下分别报告 CPU 绘制时间、写屏时间、帧间隔中位数与 P95、峰值 RAM 和固件增量。与 LVGL 对照时统一工作量，外部 3D 软件渲染耗时单列，不将提交率当作面板刷新率。
-
-- [ ] LVGL、Slint 和 RavomIO 对照固定字体、图案、动画时长、刷新范围、编译优化和样本数。先比静态首帧、按键局部刷新、无动画切页，再比同等转场；记录版本、原始日志和失败次数。未测项标为未测。
-- [ ] 仅在数据表明传输受限时试验 DMA 双缓冲，计算受限时再评估定点、SIMD 或 GPU。保留无 GPU 的 CPU 路径与像素回归测试。
-- [ ] 上板前核对设备与分区，保留可回退固件；不整片擦除。测试后恢复日常版，检查图库、设置、BLE、USB、实体键与灯。OTA 更新与回滚需要独立验收，不能由启动成功推断。
-
-#### G5 · 与 `cpui-embedded` 同源收敛与性能反哺
-
-当前 `crates/{ui,hal,host}` 源自相邻仓库 `../cpui-embedded` 的三包拆分副本（`ac84fe8`），两仓尚无 Cargo 依赖引用，且本仓已先行合入 `motion/raster.rs`（`40c2a60`）。以下优化在 `g0.rgb565` 逐字节像素回归与 G4 拆项计时保护下推进，验证有效后同步反哺 `cpui-embedded`：
-
-- [ ] 收敛单一演进源：明确以 `RavomIO/crates/{ui,hal,host}` 为主干单向回哺 `cpui-embedded`（或将 `cpui-embedded` 同步拆为 `ui`/`hal`/`host` 三包统一依赖），消除双份源码各自修改导致的分叉。
-- [ ] 分包编译优化基线：参考 `CATCAT` 已使用的全局 `opt-level = "s"` + `[profile.release.package.ravomio-ui] opt-level = 3`，实测将其加入 `mio new --ui` 模板（`crates/core/template/manifest.toml` 与 `crates/core/src/lib.rs`）前后的 ELF 体积增量与帧耗时变化，确认正收益后再默认启用。
-- [ ] RGB565 字形混色热路径（G4 计算受限时）：为 `StripBuffer<Rgb565>` 特化 `Canvas::blend_alpha_mask`，按字节解包 4-bpp/8-bpp 字形并复用 `mix_rgb565` 原地位掩码混色，消除 `&mut dyn Canvas` 逐像素 `blend_pixel` 动态分派与 `Rgb565 <-> Color` 往返转换；保持参考图与现有字形测试逐像素一致（或记录量化误差边界）。
-- [ ] 无 FPU 定点插值与单次布局（G4 计算受限时）：评估 `riscv32imc` 上 `Color::lerp` 与 `Animator` / `Easing` 的软浮点开销，按需提供整数/定点路径；配合 G2 将“每帧 60 条带重复跑完整布局与 `WrappedLineIter`”收敛为“每帧 1 次布局 + 按条带裁剪光栅化”。
-- [ ] ST7789 写屏批处理（G4 传输受限时）：对比 `ravomio_hal::St7789::flush` 当前 `[u8; 256]` 分段 `spi.write`（284×4 条带 `2,272 B` 切 9 次）与更大栈缓冲或原生大端像素视图单次写入的总线间隙损耗，再决定是否推进 `St7789Dma` 乒乓双缓冲。
-
-## 本轮 9 项进度（[结果与复跑方法](bench/README.md)）
-
-- [x] #15 RavomIO 应用模拟器：`mio sim --speed 2`，暂停、单步、重置。
-- [x] #7 四组 HAL、引导库和串口配置交叉链接；不代表实测 UART。
-- [x] #8 跨工程共享 Cargo 产物，校验编辑失效与干净重建的 ELF 哈希。
-- [x] #9 分析 Cargo 任务解锁链，比较默认并行与 `-j4`。
-- [x] #10 测量 CLI 启动和模拟预构建成本，暂不默认启用常驻服务。
-- [x] #11 对比增量开关，检查常量变更与无修改重建。
-- [ ] #5 同板对照 Cargo + espflash 与 mio 的完整流程。
-- [ ] #6 编辑至实板首条有效输出计时及重编译归因。
-- [ ] #14 CATCAT ST7789（284×240、无片选 SPI Mode 3）渲染适配及实屏对照。
-
-以下是长期目标；本地实验不等于生产功能。
-
-## P0 · 验证项目价值
-
-- [ ] 同一块 ESP32-C3、同一份固件、相同工具链与缓存条件，对比 `mio` 和 Cargo + espflash。记录首次配置步骤、故障恢复时间、从编辑到实板首条正确输出的耗时。若没有明显收益，优先解决用户痛点，不扩建工具链。
-- [ ] 建立模板兼容测试：验证 HAL 版本、链接脚本、芯片目标和串口输出方式。保留已验证的 esp-hal 1.0.0 + USB Serial/JTAG 基线，单独验证 1.3 的链接方案和 UART 输出。
-
-## P1 · 官方 UI/UX
-
-基于 CPUI 移植的共享界面已拆分为 `ravomio-ui`、`ravomio-hal` 和 `ravomio-host`。CLI 和固件不依赖桌面窗口系统。
-
-- [x] `mio new dashboard --ui` → `cd dashboard` → `mio preview`：桌面和 CATCAT 固件共享 `src/model.rs` 与 `src/view.rs`。
-- [x] 提取 `no_std` 布局、控件与绘制核心，适配 CATCAT ST7789 RGB565；实屏验证见 #14。
-- [ ] 用相同输入序列验证桌面和实板的计数、进度及布局；记录固件大小、峰值 RAM、局部刷新耗时和空闲重绘次数。
-
-## P1 · 先测量，再优化
-
-参考 [justrust 工具链设计](https://github.com/1jehuang/justrust/blob/HEAD/docs/toolchain.md) 与 [实验记录](https://github.com/1jehuang/justrust/blob/HEAD/FINDINGS.md)。以下为待实现项，不是现有命令。
-
-- [ ] `mio run --timings`：记录构建、链接、打包、烧录、启动到首条预期输出的时间；无法独立测量的阶段标注为合并计时。
-- [ ] `mio explain`：解释重编译原因。分别测冷构建、无改动、函数体修改、接口修改、依赖或链接配置变更、切换板卡与 profile。固定输入多次测量，报告中位数、尾延迟及失败次数，不把 Cargo 热缓存收益算成 mio 加速。
-
-## P2 · 仅在基准显示瓶颈时推进
-
-- [ ] 试验跨项目内容寻址缓存。区分 host 和 target；纳入编译器、源码、依赖、features、编译参数、构建脚本输入、环境与链接布局。输入不明确则重建，验证命中结果与干净构建一致。
-- [ ] 用构建任务图分析关键路径，评估并行调度；烧录、复位和监视不可按缓存命中跳过。
-- [ ] 对比常驻调度器、后台预构建与普通 CLI 的等待时间、内存和空闲 CPU；不要把调度器常驻当成 rustc 常驻。
-- [ ] 研究 rustc 查询失效、代码生成单元和链接复用。用泛型、内联、宏和常量变更做回归测试，不凭函数签名跳过编译。未证明收益前不维护编译器分支。
+- **G5 · 与 `cpui-embedded` 同源收敛与性能反哺**：收敛单一演进源（`RavomIO/crates/{ui,hal,host}`）、评估 `ravomio-ui` 分包 `opt-level = 3`、`StripBuffer<Rgb565>` 字形混色特化、无 FPU 定点插值与单次布局、ST7789 写屏批处理（见 [bench/G5-rv32.md](bench/G5-rv32.md)）。
+- **P2 · 仅在基准显示瓶颈时推进**：跨项目内容寻址缓存、基于任务图的并行调度、常驻调度器/预构建对比、`rustc` 查询失效与代码生成复用。
