@@ -33,7 +33,10 @@ pub use font::{
     draw_text_line, draw_text_wrapped, is_cjk_breakable, measure_text_wrapped,
 };
 pub use icon::{draw_icon, draw_icon_rotated};
-pub use motion::{AnimContext, AnimKey, Animator, Easing, Glide, Motion, Transition};
+pub use motion::{
+    AnimContext, AnimKey, Animator, CircularReveal, CircularTransition, Easing, Glide, Motion,
+    RasterFade, Transition,
+};
 pub use pal::{
     Clock, EmbeddedPal, FrameInput, InputSource, InputTracker, NullInput, Pal, PalError, PalEvent,
 };

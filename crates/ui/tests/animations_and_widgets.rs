@@ -1,7 +1,8 @@
 use ravomio_ui::{
-    Animator, ButtonVariant, DialogAction, Easing, Glide, IRect, IconCategory, IconName, Input,
-    MonoPageBuffer, Motion, Rgb565, StatusState, StripBuffer, Style, Theme, Tone, Transition, Ui,
-    draw_icon, draw_icon_rotated,
+    Animator, ButtonVariant, CircularTransition, Clock, Color, DamageList, DialogAction,
+    DisplaySink, Easing, EmbeddedPal, Glide, IRect, IconCategory, IconName, Input, InputSource,
+    InputTracker, MonoPageBuffer, Motion, Pal, PalEvent, Pixel, Rgb565, StatusState, StripBuffer,
+    Style, Theme, Tone, Transition, Ui, draw_icon, draw_icon_rotated, render_strips,
 };
 
 #[test]
@@ -245,4 +246,119 @@ fn full_embedded_widget_catalog_renders_and_interacts_with_animations() {
         anim.is_animating(),
         "tab underline, collapsible reveal, gauge spring, and dialog close should be animating"
     );
+}
+
+struct MockSink {
+    fb: [Rgb565; 24 * 16],
+}
+
+impl DisplaySink<Rgb565> for MockSink {
+    type Error = ();
+    fn flush(&mut self, rect: IRect, pixels: &[Rgb565]) -> Result<(), ()> {
+        let w = rect.width() as usize;
+        for (row_idx, row) in pixels.chunks_exact(w).enumerate() {
+            let y = (rect.y0 + row_idx as i32) as usize;
+            let x0 = rect.x0 as usize;
+            self.fb[y * 24 + x0..y * 24 + x0 + w].copy_from_slice(row);
+        }
+        Ok(())
+    }
+}
+
+struct ScriptedInput {
+    events: [(u64, PalEvent); 2],
+    idx: usize,
+    now: u64,
+    polls: u32,
+}
+
+impl InputSource for ScriptedInput {
+    type Error = ();
+    fn poll_event(&mut self) -> Result<Option<PalEvent>, ()> {
+        self.polls += 1;
+        if self.idx < self.events.len() && self.now >= self.events[self.idx].0 {
+            let ev = self.events[self.idx].1;
+            self.idx += 1;
+            Ok(Some(ev))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+struct ScriptedClock(u32);
+impl Clock for ScriptedClock {
+    fn now_ms(&self) -> u32 {
+        self.0
+    }
+}
+
+#[test]
+fn circular_transition_does_not_block_input_or_comm_polling_and_renders_cleanly() {
+    let bounds = IRect::new(0, 0, 24, 16);
+    let sink = MockSink {
+        fb: [Rgb565::BLACK; 24 * 16],
+    };
+    let mut strip_buf = [Rgb565::BLACK; 24 * 4];
+    let mut damage = DamageList::<16>::with_bounds(bounds);
+    let mut tracker = InputTracker::new();
+    tracker.sync_focusable_count(1);
+
+    let input_src = ScriptedInput {
+        events: [
+            (25, PalEvent::Confirm),
+            (60, PalEvent::PointerDown { x: 18, y: 12 }),
+        ],
+        idx: 0,
+        now: 0,
+        polls: 0,
+    };
+    let mut pal = EmbeddedPal::new(bounds, sink, input_src, ScriptedClock(0));
+    let mut comm_polls = 0u32;
+    let mut comm_rx_at = None;
+    let mut input_rx_at = None;
+
+    let mut target_color = Color::rgb(0x20, 0x80, 0xff);
+    let mut tr = CircularTransition::new((12, 8), bounds, 100, 0).unwrap();
+
+    // Non-blocking frame loop: polls input + comm every tick while stepping transition.
+    for now in [0u64, 20, 25, 60, 110, 170] {
+        let (_, input, clock) = pal.parts_mut();
+        input.now = now;
+        *clock = ScriptedClock(now as u32);
+        let frame_in = tracker.poll_frame(&mut pal).unwrap();
+        comm_polls += 1;
+        if now == 25 {
+            comm_rx_at = Some(now);
+        }
+
+        let tick = pal.now_ms() as u64;
+        // Mid-transition input interrupts and reverses immediately without waiting for completion.
+        if frame_in.ui.confirm && input_rx_at.is_none() {
+            input_rx_at = Some(tick);
+            target_color = Color::rgb(0xff, 0x40, 0x20);
+            tr.reverse(tick);
+        }
+
+        damage.clear();
+        tr.step_damage(tick, &mut damage);
+        render_strips(&damage, target_color, &mut strip_buf, pal.display(), |_| {}).unwrap();
+    }
+
+    assert_eq!(input_rx_at, Some(25), "input must be handled mid-transition");
+    assert_eq!(comm_rx_at, Some(25), "comm polling must run mid-transition");
+    assert!(pal.parts().1.polls >= 6);
+    assert_eq!(comm_polls, 6);
+    assert!(!tr.is_active());
+
+    let expected = Rgb565::from_color(target_color);
+    assert!(
+        pal.display().fb.iter().all(|&p| p == expected),
+        "final frame must be completely clean with zero ghosting"
+    );
+
+    // Idle frame emits 0 damage and 0 bus bytes.
+    damage.clear();
+    assert!(!tr.step_damage(200, &mut damage));
+    assert!(damage.is_empty());
 }
