@@ -10,6 +10,7 @@
 //! - [`OsPal`]: desktop [`Pal`] implementation with monotonic `Instant` timer and event queue.
 //! - [`run_window`]: cross-platform Wayland / X11 / Windows / macOS interactive simulator host.
 
+pub mod hot_reload;
 #[cfg(target_os = "linux")]
 pub mod linux_fb;
 
