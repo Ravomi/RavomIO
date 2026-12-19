@@ -1,9 +1,10 @@
 use core::convert::Infallible;
 
 use ravomio_ui::{
-    ButtonVariant, Canvas, Clock, Color, DamageList, EmbeddedPal, FixedText, IRect, InputSource,
-    InputTracker, MonoPageSink, Pal, PalError, PalEvent, Rgb565, StripBuffer, Style, Theme, Tone,
-    Ui, render_mono_pages,
+    AgentContext, AgentState, ButtonVariant, Canvas, Clock, Color, DamageList, EmbeddedPal,
+    FixedText, GestureDirection, GestureKind, IRect, InputSource, InputTracker, MergedInput,
+    MonoPageSink, Pal, PalError, PalEvent, Rgb565, StripBuffer, Style, Theme, Tone, Ui,
+    VoiceIntent, render_mono_pages,
 };
 
 struct VecEvents {
@@ -162,4 +163,88 @@ fn pal_input_tracker_and_cpui_components_interact_cleanly() {
     // Verify PalError formatting
     let err: PalError<&str, &str> = PalError::Display("spi timeout");
     assert_eq!(format!("{err}"), "display error: spi timeout");
+}
+
+#[test]
+fn multimodal_semantic_events_and_merged_input_dispatch_cleanly() {
+    let physical = VecEvents {
+        queue: vec![
+            PalEvent::FocusNext,
+            PalEvent::PointerMove { x: 12, y: 8 },
+        ],
+    };
+    let semantic = VecEvents {
+        queue: vec![
+            PalEvent::AgentContext(AgentContext::StateChanged(AgentState::Listening)),
+            PalEvent::VoiceIntent {
+                intent: VoiceIntent::NavigateNext,
+                confidence: 92,
+            },
+            PalEvent::VoiceIntent {
+                intent: VoiceIntent::Adjust(3),
+                confidence: 120, // clamps to 100
+            },
+            PalEvent::VoiceIntent {
+                intent: VoiceIntent::Confirm,
+                confidence: 88,
+            },
+            PalEvent::Gesture(GestureKind::Swipe(GestureDirection::Right)),
+            PalEvent::AgentContext(AgentContext::SuggestAction(7)),
+        ],
+    };
+
+    let merged = MergedInput::new(physical, semantic);
+    let mut pal = EmbeddedPal::new(
+        IRect::new(0, 0, 128, 64),
+        VecMonoSink::new(128, 64),
+        merged,
+        DummyClock(500),
+    );
+    let mut tracker = InputTracker::new();
+    tracker.sync_focusable_count(4);
+
+    // Frame 1 drains both physical and semantic events from MergedInput
+    let f1 = tracker.poll_frame(&mut pal).unwrap();
+    assert_eq!(f1.focus_index, 2); // FocusNext (0->1) + VoiceIntent::NavigateNext (1->2)
+    assert_eq!(f1.adjust_delta, 3);
+    assert!(f1.ui.confirm);
+    assert_eq!(f1.ui.pointer, Some((12, 8)));
+    assert_eq!(f1.voice_intent, Some(VoiceIntent::Confirm));
+    assert_eq!(f1.voice_confidence, 88);
+    assert_eq!(f1.gesture, Some(GestureKind::Swipe(GestureDirection::Right)));
+    assert_eq!(f1.agent_context, Some(AgentContext::SuggestAction(7)));
+    assert_eq!(f1.agent_state, AgentState::Listening);
+    assert!(f1.interacted);
+
+    // Frame 2 with no new events clears per-frame semantic fields while preserving persistent state
+    let f2 = tracker.poll_frame(&mut pal).unwrap();
+    assert_eq!(f2.focus_index, 2);
+    assert_eq!(f2.adjust_delta, 0);
+    assert!(!f2.ui.confirm);
+    assert_eq!(f2.voice_intent, None);
+    assert_eq!(f2.voice_confidence, 0);
+    assert_eq!(f2.gesture, None);
+    assert_eq!(f2.agent_context, None);
+    assert_eq!(f2.agent_state, AgentState::Listening);
+    assert!(!f2.interacted);
+
+    // AgentContext::FocusTarget wraps cleanly within focusable_count and updates AgentState
+    pal.parts_mut()
+        .1
+        .parts_mut()
+        .1
+        .queue
+        .push(PalEvent::AgentContext(AgentContext::FocusTarget(5)));
+    pal.parts_mut()
+        .1
+        .parts_mut()
+        .1
+        .queue
+        .push(PalEvent::AgentContext(AgentContext::StateChanged(
+            AgentState::Idle,
+        )));
+    let f3 = tracker.poll_frame(&mut pal).unwrap();
+    assert_eq!(f3.focus_index, 1); // 5 % 4 == 1
+    assert_eq!(f3.agent_state, AgentState::Idle);
+    assert_eq!(tracker.agent_state(), AgentState::Idle);
 }
