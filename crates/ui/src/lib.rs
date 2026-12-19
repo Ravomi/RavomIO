@@ -17,6 +17,7 @@ pub mod pixel;
 pub mod render;
 pub mod surface;
 pub mod text;
+pub mod tier;
 pub mod ui;
 
 pub use crate::icons::{
@@ -45,6 +46,10 @@ pub use pixel::{Color, Mono1, Pixel, Rgb565, Xrgb8888};
 pub use render::{DisplaySink, FrameStats, MonoPageSink, render_mono_pages, render_strips};
 pub use surface::{Canvas, ClippedCanvas, MonoPageBuffer, StripBuffer};
 pub use text::FixedText;
+pub use tier::{
+    AccelDmaBackend, BudgetError, LowRamMonoPageBackend, LowRamStripBackend, RenderBackend,
+    RenderProfile, RenderTier, TierFrameStats,
+};
 pub use ui::{
     App, Axis, ButtonVariant, DialogAction, Input, Response, StatusState, Style, Theme, Tone, Ui,
 };
