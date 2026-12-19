@@ -1,6 +1,6 @@
 # RavomIO
 
-面向 ESP32-C3 的 Rust 嵌入式 CLI 原型。官网：https://ravomio.github.io/ （独立仓库）。
+面向 ESP32-C3 的 Rust 嵌入式 CLI 原型，负责工程脚手架、桌面预览/模拟、构建与上板验证；与独立图形引擎 [Mio](https://github.com/Ravomi/Mio) 的分工及远期协同方向见 [PRD.md](PRD.md)。官网：https://ravomio.github.io/ （独立仓库）。
 
 ## 本地试用
 
