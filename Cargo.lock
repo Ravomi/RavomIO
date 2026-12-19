@@ -1350,7 +1350,9 @@ name = "ravomio-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ravomio-ui",
  "serde",
+ "tempfile",
  "toml",
 ]
 
