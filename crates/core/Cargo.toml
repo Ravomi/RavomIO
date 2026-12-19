@@ -8,3 +8,7 @@ homepage.workspace = true
 anyhow.workspace = true
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+
+[dev-dependencies]
+ravomio-ui.workspace = true
+tempfile = "3"
